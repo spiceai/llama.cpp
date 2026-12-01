@@ -37,6 +37,13 @@ It also carries these source patches, which each Spice branch must keep until up
   shards it never downloaded. Since b11984 the model itself is upstream's; the fork's earlier copy (from #30817)
   is gone, along with its `LLAMA_DSV4_HC_WEIGHTS`, `LLAMA_DSV4_VERIFY_REUSE` and `LLAMA_DSV41_KV_MIRROR` switches,
   which upstream's implementation has no place for.
+- **`COMM_ALLREDUCE` reduces only a dense F32 partial** (`ggml/src/ggml-rpc/ggml-rpc.cpp`,
+  `rpc_server::comm_allreduce`), not upstream. The NCCL, mesh and pairwise reductions read and write `ne` floats laid
+  out densely from the tensor's data, the pairwise one through scratch sized from `ggml_nbytes`, while
+  `deserialize_tensor` checks only the bytes the tensor's strides span. The server refuses any other partial before a
+  reduction runs, as the NCCL and mesh paths already did for themselves; the client sends only dense F32 partials.
+  `tests/test-rpc-comm-allreduce.cpp` pairs two servers and sends partials over the wire. Take upstream's once a release
+  checks this.
 - **DFlash drafters over GLM-5.3-Flash (`glm5-next`)**, `src/models/glm5-next.cpp`, not upstream. The same
   layer-input recording for `glm5-next`, which has no hook for it, so a DFlash draft over it aborts in
   `llm_graph_result::set_outputs` (layer input tensor is null).

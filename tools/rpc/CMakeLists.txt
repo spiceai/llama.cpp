@@ -48,6 +48,12 @@ if (LLAMA_BUILD_TESTS AND UNIX AND NOT GGML_BACKEND_DL)
     target_include_directories(test-rpc-copy-tensor PRIVATE ${PROJECT_SOURCE_DIR}/ggml/src)
     add_test(NAME test-rpc-copy-tensor COMMAND test-rpc-copy-tensor)
     set_property(TEST test-rpc-copy-tensor PROPERTY LABELS main)
+    # COMM_ALLREDUCE reduces only a dense F32 partial whose floats are the bytes its tensor spans
+    add_executable(test-rpc-comm-allreduce ${PROJECT_SOURCE_DIR}/tests/test-rpc-comm-allreduce.cpp)
+    target_link_libraries(test-rpc-comm-allreduce PRIVATE ggml ggml-rpc)
+    target_include_directories(test-rpc-comm-allreduce PRIVATE ${PROJECT_SOURCE_DIR}/ggml/src)
+    add_test(NAME test-rpc-comm-allreduce COMMAND test-rpc-comm-allreduce)
+    set_property(TEST test-rpc-comm-allreduce PROPERTY LABELS main)
 endif()
 
 if(LLAMA_TOOLS_INSTALL)
