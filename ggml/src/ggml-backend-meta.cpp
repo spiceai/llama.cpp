@@ -1060,6 +1060,20 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
         if (src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_0 && src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED) {
             return src_ss[0];
         }
+        // A one-row source whose row one device holds whole, the others nothing: handle_reshape gives a complete dim-0
+        // split of a one-row tensor as this dim-1 split, for the per-row ops after it (a one-token K's norm). Its rows
+        // are then the same partition on dim 0, so the device holding the row gathers it whole and the others, holding
+        // no elements, skip the node. A one-sequence recurrent state's s_copy gathers from such a source.
+        if (src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_1 && src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED &&
+                src_ss[0].n_segments == 1 && src_ss[0].nr[0] == 1 && tensor->src[0]->ne[1] == 1) {
+            bool whole_row = true;
+            for (size_t j = 0; j < n_bufs; j++) {
+                whole_row = whole_row && (src_ss[0].ne[j] == 0 || src_ss[0].ne[j] == 1);
+            }
+            if (whole_row) {
+                return {GGML_BACKEND_SPLIT_AXIS_0, {0}, {1}, 1};
+            }
+        }
         return handle_generic(src_ss, /*scalar_only =*/ true);
     };
 
