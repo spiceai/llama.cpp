@@ -862,7 +862,7 @@ static int test_meta_delta_net_state_views(ggml_backend_dev_t dev, const std::ve
 
         ggml_init_params gp = { ggml_tensor_overhead()*16 + ggml_graph_overhead(), nullptr, true };
         ggml_context * ctx = ggml_init(gp);
-        ggml_tensor * result    = ggml_gated_delta_net(ctx, q, k, v, g, b, s, /*K =*/ 1);
+        ggml_tensor * result    = ggml_gated_delta_net_ext(ctx, q, k, v, g, b, s, nullptr, nullptr, nullptr, nullptr, /*keep =*/ false);
         // build_delta_net's view of the new state
         ggml_tensor * new_state = ggml_view_4d(ctx, result, S_v, S_v, n_head, n_seqs,
             ggml_row_size(result->type, S_v), ggml_row_size(result->type, S_v*S_v), ggml_row_size(result->type, S_v*S_v*n_head),
