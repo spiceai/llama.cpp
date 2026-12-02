@@ -20,17 +20,13 @@ It also carries these source patches, which each Spice branch must keep until up
   byte per value) since. Upstream's offset checks refuse such a tensor only when another tensor follows it; read last,
   it would load with the wrong values. A GGUF opened from a `FILE` may be followed by other data, so that path is not
   checked.
-- **The RPC protocol's major is upstream's plus 100 or more** (`ggml/include/ggml-rpc.h`: 110 at v1.0.0, and 111 since
-  b12600, where upstream's `GGML_OP_SLEEP` moved this branch's two ops up by one), since this branch's
+- **The RPC protocol's major is upstream's plus 100 or more** (`ggml/include/ggml-rpc.h`: 110 at v1.0.0, 111 since
+  b12600, where upstream's `GGML_OP_SLEEP` moved this branch's two ops up by one, and 112 since v1.1.0, where upstream's
+  `GGML_OP_SIGMOID_BACK` moved them up by one again), since this branch's
   ops (`GGML_OP_ARGMAX_PART` and `GGML_OP_ARGMAX_MERGE`, appended after upstream's) and commands differ from
   upstream's: an upstream peer refuses a peer from this branch at the handshake. The HELLO reply's flags byte carries
   upstream's `rpc_dispatcher_flags` in its low bits and this branch's `rpc_op_cap` bits in its high bits. Bump it with
   upstream's, and whenever this branch changes an op or a command.
-- **Inkling 2 Mini's looped layers keep their NVFP4 expert scales** (`src/llama-model.cpp`), upstream PR 32704, picked
-  before upstream merged it. `inkling2_loop` copies each physical core layer into the cache slots of its later passes
-  before the generic pass attaches the optional `.scale` tensors, so without it the second and third passes run the
-  NVFP4 experts unscaled (Unsloth reports perplexity about 130 instead of 7.65 for its UD-Q8_K_XL). Take upstream's
-  once a release has it.
 - **Fixes on top of upstream's DeepSeek-V4.1-Flash (`deepseek41`, ggml-org/llama.cpp#31086)**, not upstream. A GGUF
   whose `attention.output_group_count` is 0 fails its load instead of dividing by zero (`src/models/deepseek4.cpp`,
   which `deepseek41` shares), and `deepseek41`'s output projection applies a LoRA adapter on `output.weight`
@@ -41,22 +37,13 @@ It also carries these source patches, which each Spice branch must keep until up
   shards it never downloaded. Since b11984 the model itself is upstream's; the fork's earlier copy (from #30817)
   is gone, along with its `LLAMA_DSV4_HC_WEIGHTS`, `LLAMA_DSV4_VERIFY_REUSE` and `LLAMA_DSV41_KV_MIRROR` switches,
   which upstream's implementation has no place for.
-- **A grammar repetition whose maximum is below its minimum fails to parse** (`src/llama-grammar.cpp`,
-  `llama_grammar_parser::parse_sequence`), upstream's 46eb1742d (ggml-org/llama.cpp#32551, in b12604), picked before
-  this branch's upstream release has it. Without it `S{3,1}` passes `max - min`, which underflows, to
-  `handle_repetitions`, which then loops without end (CVE-2026-137057). `tests/test-grammar-parser.cpp` checks that
-  such grammars fail. Take upstream's once the branch moves to b12604 or later.
-- **An RPC `COPY_TENSOR` must fit in its destination tensor** (`ggml/src/ggml-rpc/ggml-rpc.cpp`,
-  `rpc_server::copy_tensor`), the copy check of upstream's 03813c56e (ggml-org/llama.cpp#32651, in b12658), ported
-  rather than picked: that commit rewrites the whole RPC server (+513 -747), which this branch's RPC patches conflict
-  with. The server checks a tensor's data against its buffer only when the tensor has elements, so a destination with
-  none could point anywhere, and the copy was checked only against the end of the destination's buffer: a client that
-  learned an address with `BUFFER_GET_BASE` could write below it (CVE-2026-137567). `tests/test-rpc-copy-tensor.cpp`
-  sends such a copy over the wire. The same commit's region check is taken for `SET_TENSOR`, `SET_TENSOR_MULTI`,
-  `SET_TENSOR_HASH` and `GET_TENSOR` (`rpc_check_tensor_region`): they checked `data + offset`, a sum that wraps, and a
-  region inside the buffer but past the tensor reached `ggml_backend_tensor_set`/`get`'s assert, which ended the
-  server. The test covers each, and that `MEMSET_TENSOR`, `SET_TENSOR_2D` and `GET_TENSOR_2D` still refuse both.
-  The wire format is unchanged. Take upstream's once the branch moves to b12658 or later.
+- **`COMM_ALLREDUCE` reduces only a dense F32 partial** (`ggml/src/ggml-rpc/ggml-rpc.cpp`,
+  `rpc_server::comm_allreduce`), not upstream. The NCCL, mesh and pairwise reductions read and write `ne` floats laid
+  out densely from the tensor's data, the pairwise one through scratch sized from `ggml_nbytes`, while
+  `deserialize_tensor` checks only the bytes the tensor's strides span. The server refuses any other partial before a
+  reduction runs, as the NCCL and mesh paths already did for themselves; the client sends only dense F32 partials.
+  `tests/test-rpc-comm-allreduce.cpp` pairs two servers and sends partials over the wire. Take upstream's once a release
+  checks this.
 - **DFlash drafters over GLM-5.3-Flash (`glm5-next`)**, `src/models/glm5-next.cpp`, not upstream. The same
   layer-input recording for `glm5-next`, which has no hook for it, so a DFlash draft over it aborts in
   `llm_graph_result::set_outputs` (layer input tensor is null).
@@ -107,7 +94,8 @@ It also carries these source patches, which each Spice branch must keep until up
   upstream's. Drop each once upstream has an equivalent.
 
 Each Spice branch is `spiceai-<release>`: the upstream release tag with the Spice commits on top, made by
-merging the tag into the previous Spice branch (`spiceai-b12600` is `spiceai-v1.0.0` with `b12600` merged in, `spiceai-v1.0.0` is `spiceai-b11999` with `v1.0.0` merged in, and
+merging the tag into the previous Spice branch (`spiceai-v1.1.0` is `spiceai-b12600` with `v1.1.0` merged in,
+`spiceai-b12600` is `spiceai-v1.0.0` with `b12600` merged in, `spiceai-v1.0.0` is `spiceai-b11999` with `v1.0.0` merged in, and
 `spiceai-b11999` is `spiceai-b11803` with `b11984`, then `b11999`, merged in). Its tip is tagged `<release>-spiceai.<n>`, a name apart from the
 branch's so neither is ambiguous, with `<n>` counting re-packagings of one release. To move
 to a new release:
