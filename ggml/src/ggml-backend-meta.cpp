@@ -1066,11 +1066,14 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
         // no elements, skip the node. A one-sequence recurrent state's s_copy gathers from such a source.
         if (src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_1 && src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED &&
                 src_ss[0].n_segments == 1 && src_ss[0].nr[0] == 1 && tensor->src[0]->ne[1] == 1) {
-            bool whole_row = true;
+            // exactly one device holds the row, whole
+            int64_t n_holders = 0;
+            bool    whole_row = true;
             for (size_t j = 0; j < n_bufs; j++) {
                 whole_row = whole_row && (src_ss[0].ne[j] == 0 || src_ss[0].ne[j] == 1);
+                n_holders += src_ss[0].ne[j];
             }
-            if (whole_row) {
+            if (whole_row && n_holders == 1) {
                 return {GGML_BACKEND_SPLIT_AXIS_0, {0}, {1}, 1};
             }
         }
