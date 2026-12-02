@@ -127,8 +127,12 @@ static int free_port(std::initializer_list<int> taken = {}) {
     return 0;
 }
 
+// the server's pid, or 0 when it could not be started
 static pid_t start_server(int port) {
     const pid_t pid = fork();
+    if (pid < 0) {
+        return 0;
+    }
     if (pid == 0) {
         ggml_backend_load_all();
         ggml_backend_dev_t cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
@@ -178,10 +182,17 @@ static constexpr unsigned CASE_TIMEOUT_S = 30;
 static volatile sig_atomic_t g_timed_out = 0;
 static pid_t                 g_pids[2]   = {0, 0};
 
+// kill(0, ...) and kill(-1, ...) signal process groups, so only a started server's pid is signalled or waited for
+static void stop_server(pid_t pid) {
+    if (pid > 0) {
+        kill(pid, SIGKILL);
+    }
+}
+
 static void on_timeout(int) {
     g_timed_out = 1;
-    kill(g_pids[0], SIGKILL);
-    kill(g_pids[1], SIGKILL);
+    stop_server(g_pids[0]);
+    stop_server(g_pids[1]);
 }
 
 enum class outcome { done, refused, server_ended, timed_out, setup_failed };
@@ -218,6 +229,18 @@ static outcome run_case_once(const allreduce_case & c, std::string & note) {
     }
     const pid_t pid0 = start_server(port0);
     const pid_t pid1 = start_server(port1);
+    if (pid0 == 0 || pid1 == 0) {
+        stop_server(pid0);
+        stop_server(pid1);
+        if (pid0 > 0) {
+            waitpid(pid0, nullptr, 0);
+        }
+        if (pid1 > 0) {
+            waitpid(pid1, nullptr, 0);
+        }
+        note = "a server could not be started";
+        return outcome::setup_failed;
+    }
     // ends both servers if the case outlives CASE_TIMEOUT, which fails the reads waiting on them. An alarm rather than
     // a thread: on macOS a child forked after the parent started a thread may not initialize Metal
     g_pids[0]    = pid0;
@@ -260,8 +283,8 @@ static outcome run_case_once(const allreduce_case & c, std::string & note) {
         }
     }
     alarm(0);
-    kill(pid0, SIGKILL);
-    kill(pid1, SIGKILL);
+    stop_server(pid0);
+    stop_server(pid1);
     waitpid(pid0, nullptr, 0);
     waitpid(pid1, nullptr, 0);
     return g_timed_out ? outcome::timed_out : result;
