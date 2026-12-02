@@ -3042,7 +3042,8 @@ bool rpc_server::comm_allreduce(const rpc_msg_comm_allreduce_req & request) {
     // Every path below reduces ne floats laid out densely from t_dst->data: NCCL in place, the mesh and the pairwise
     // exchange through scratch sized from nbytes and dense ADD and CPY nodes. deserialize_tensor checked only the
     // nbytes the client's strides span, so the tensor must be a dense F32 one whose floats are exactly those bytes; for
-    // a huge ne, ggml_nbytes wraps and is smaller. The client sends only such partials (ggml_backend_rpc_comm_allreduce_tensor).
+    // a huge ne, ggml_nbytes wraps and is smaller. The meta backend builds only dense partials (its own fallback
+    // reduction asserts it), so only a client other than ggml_backend_rpc_comm_allreduce_tensor sends another.
     if (t_dst->type != GGML_TYPE_F32 || !ggml_is_contiguous(t_dst) || nbytes / sizeof(float) != (size_t) ne) {
         LOG_ERROR("[%s] an all-reduce needs a contiguous F32 tensor whose size matches its element count, got %s with %" PRId64 " elements in %zu bytes\n",
                   __func__, ggml_type_name(t_dst->type), ne, nbytes);

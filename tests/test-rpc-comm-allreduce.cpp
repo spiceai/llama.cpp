@@ -18,12 +18,14 @@
 #include "ggml.h"
 #include "ggml-rpc/transport.h"
 
+#include <algorithm>
 #include <chrono>
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <initializer_list>
 #include <string>
 #include <thread>
 #include <vector>
@@ -113,10 +115,12 @@ static socket_ptr connect_to(int port) {
     return nullptr;
 }
 
-static int free_port(int not_this = 0) {
+// a port no server listens on, other than those in `taken`. Above the ports the RPC tests' scripts take without
+// checking (40000 to 50001, by their shell's pid), so that ctest -j cannot start this test's servers on one of them.
+static int free_port(std::initializer_list<int> taken = {}) {
     for (int k = 0; k < 200; k++) {
-        int p = 40000 + (int) ((std::chrono::steady_clock::now().time_since_epoch().count() / 1000 + k * 7919) % 20000);
-        if (p != not_this && socket_t::create_server("127.0.0.1", p) != nullptr) {
+        int p = 50100 + (int) ((std::chrono::steady_clock::now().time_since_epoch().count() / 1000 + k * 7919) % 9900);
+        if (std::find(taken.begin(), taken.end(), p) == taken.end() && socket_t::create_server("127.0.0.1", p) != nullptr) {
             return p;
         }
     }
@@ -204,11 +208,12 @@ struct allreduce_case {
 static float partial0(uint32_t i) { return (float) (i % 64); }
 static float partial1(uint32_t i) { return (float) (2 * (i % 64)); }
 
-static outcome run_case(const allreduce_case & c, std::string & note) {
+static outcome run_case_once(const allreduce_case & c, std::string & note) {
     const int port0 = free_port();
-    const int port1 = free_port(port0);
-    const int comm  = free_port(port0);
-    if (port0 == 0 || port1 == 0 || comm == 0 || comm == port1) {
+    const int port1 = free_port({port0});
+    const int comm  = free_port({port0, port1});
+    if (port0 == 0 || port1 == 0 || comm == 0) {
+        note = "no free ports";
         return outcome::setup_failed;
     }
     const pid_t pid0 = start_server(port0);
@@ -231,11 +236,15 @@ static outcome run_case(const allreduce_case & c, std::string & note) {
     comm_init_req i1 = {0, 1, 2, (uint32_t) comm, "127.0.0.1"};
     comm_init_rsp ok0 = {}, ok1 = {};
     // rank 0 waits in accept until rank 1 connects, so both requests go out before either response is read
-    if (open_rank(port0, c.size0, r0) && open_rank(port1, (uint64_t) c.n * sizeof(float), r1) &&
-            set_floats(r0, r0.base, std::vector<float>(v0.begin(), v0.begin() + std::min<size_t>(v0.size(), c.size0 / sizeof(float)))) &&
-            set_floats(r1, r1.base, v1) &&
-            send_cmd(r0.sock, CMD_COMM_INIT, &i0, sizeof(i0)) && send_cmd(r1.sock, CMD_COMM_INIT, &i1, sizeof(i1)) &&
-            recv_rsp(r0.sock, &ok0, sizeof(ok0)) && recv_rsp(r1.sock, &ok1, sizeof(ok1)) && ok0.ok && ok1.ok) {
+    if (!open_rank(port0, c.size0, r0) || !open_rank(port1, (uint64_t) c.n * sizeof(float), r1)) {
+        note = "a rank's server did not take the connection or the buffer";
+    } else if (!set_floats(r0, r0.base, std::vector<float>(v0.begin(), v0.begin() + std::min<size_t>(v0.size(), c.size0 / sizeof(float)))) ||
+            !set_floats(r1, r1.base, v1)) {
+        note = "the partials were not written";
+    } else if (!send_cmd(r0.sock, CMD_COMM_INIT, &i0, sizeof(i0)) || !send_cmd(r1.sock, CMD_COMM_INIT, &i1, sizeof(i1)) ||
+            !recv_rsp(r0.sock, &ok0, sizeof(ok0)) || !recv_rsp(r1.sock, &ok1, sizeof(ok1)) || !ok0.ok || !ok1.ok) {
+        note = "COMM_INIT failed";
+    } else {
         allreduce_req a0 = {0, c.t0 ? c.t0(r0) : dense_f32(r0.buffer, r0.base, c.n)};
         allreduce_req a1 = {0, dense_f32(r1.buffer, r1.base, c.n)};
         send_cmd(r0.sock, CMD_COMM_ALLREDUCE, &a0, sizeof(a0));
@@ -256,6 +265,18 @@ static outcome run_case(const allreduce_case & c, std::string & note) {
     waitpid(pid0, nullptr, 0);
     waitpid(pid1, nullptr, 0);
     return g_timed_out ? outcome::timed_out : result;
+}
+
+// A case's servers bind ports this test found free, and ctest -j runs other RPC tests that take ports in the same
+// range, so a port can be taken before a server binds it ("[comm_init] failed to listen on comm port"). Such a case
+// did not get to its all-reduce, and runs again on fresh ports; every outcome after setup counts as it is.
+static outcome run_case(const allreduce_case & c, std::string & note) {
+    outcome result = outcome::setup_failed;
+    for (int attempt = 0; attempt < 3 && result == outcome::setup_failed; attempt++) {
+        note.clear();
+        result = run_case_once(c, note);
+    }
+    return result;
 }
 
 static int failures = 0;
