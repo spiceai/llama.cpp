@@ -96,6 +96,13 @@ It also carries these source patches, which each Spice branch must keep until up
   from this branch, since an older server refuses the longer `COMM_INIT`; with neither set, `COMM_INIT` is
   upstream's. Drop each once upstream has an equivalent.
 
+- **A JSON schema `pattern` whose repetition range is out of order (`a{3,1}`) fails the conversion**,
+  `common/json-schema-to-grammar.cpp`, not upstream. Since ggml-org/llama.cpp#29497 `build_repetition` raises a maximum
+  below the minimum to the minimum, so such a pattern, which is not a valid regex, became a grammar for `a{3,3}`; before
+  it the grammar kept the range and the grammar parser refused it. The converter reports the pattern as invalid, in the
+  parser's words for the same mistake. `tests/test-json-schema-to-grammar.cpp` has the case, and Spice's `llama-cpp`
+  crate tests that such a schema is refused.
+
 Each Spice branch is `spiceai-<release>`: the upstream release tag with the Spice commits on top, made by
 merging the tag into the previous Spice branch (`spiceai-b13358` is `spiceai-v1.1.0` with upstream `master` at
 `08c00f2be` merged in, 20 commits past its newest build tag `b13338` and the 13358th commit, which is the number an

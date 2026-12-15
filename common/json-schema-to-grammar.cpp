@@ -585,6 +585,9 @@ private:
                     } catch (const std::logic_error &) {
                         throw unsupported_pattern("invalid number in curly brackets");
                     }
+                    if (min_times > max_times) {
+                        throw invalid_pattern("incorrect number of repetitions");
+                    }
                     if (seq.empty()) {
                         throw invalid_pattern("nothing to repeat");
                     }
