@@ -1575,6 +1575,16 @@ static void test_all(const std::string & title, std::function<void(const TestCas
 
     test({
         FAILURE,
+        "regexp with a repetition range out of order",
+        R"""({
+            "type": "string",
+            "pattern": "^a{3,1}$"
+        })""",
+        ""
+    });
+
+    test({
+        FAILURE,
         "allOf with a $ref cycle",
         R"""({
             "allOf": [{"$ref": "#/$defs/a"}],

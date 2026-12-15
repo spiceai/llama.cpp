@@ -21,12 +21,15 @@ It also carries these source patches, which each Spice branch must keep until up
   it would load with the wrong values. A GGUF opened from a `FILE` may be followed by other data, so that path is not
   checked.
 - **The RPC protocol's major is upstream's plus 100 or more** (`ggml/include/ggml-rpc.h`: 110 at v1.0.0, 111 since
-  b12600, where upstream's `GGML_OP_SLEEP` moved this branch's two ops up by one, and 112 since v1.1.0, where upstream's
-  `GGML_OP_SIGMOID_BACK` moved them up by one again), since this branch's
+  b12600, where upstream's `GGML_OP_SLEEP` moved this branch's two ops up by one, 112 since v1.1.0, where upstream's
+  `GGML_OP_SIGMOID_BACK` moved them up by one again, and 114 since b13358, where upstream's major went from 10 to 12 and
+  its `SUPPORTS_OP_BATCH` and `SUPPORTS_OP` commands moved this branch's `SET_TENSOR_MULTI` up by two), since this branch's
   ops (`GGML_OP_ARGMAX_PART` and `GGML_OP_ARGMAX_MERGE`, appended after upstream's) and commands differ from
-  upstream's: an upstream peer refuses a peer from this branch at the handshake. The HELLO reply's flags byte carries
-  upstream's `rpc_dispatcher_flags` in its low bits and this branch's `rpc_op_cap` bits in its high bits. Bump it with
-  upstream's, and whenever this branch changes an op or a command.
+  upstream's: an upstream peer refuses a peer from this branch at the handshake. Bump it with
+  upstream's, and whenever this branch changes an op or a command. Until b13358 the HELLO reply's flags byte carried this
+  branch's `rpc_op_cap` bits, by which a client learned whether a server's backends run the argmax ops and BF16 matmuls;
+  upstream's `SUPPORTS_OP` asks the server about each op, so they are gone, and the CPU backend now answers for the
+  argmax ops itself (`ggml/src/ggml-cpu/ggml-cpu.cpp`).
 - **Fixes on top of upstream's DeepSeek-V4.1-Flash (`deepseek41`, ggml-org/llama.cpp#31086)**, not upstream. A GGUF
   whose `attention.output_group_count` is 0 fails its load instead of dividing by zero (`src/models/deepseek4.cpp`,
   which `deepseek41` shares), and `deepseek41`'s output projection applies a LoRA adapter on `output.weight`
@@ -93,8 +96,17 @@ It also carries these source patches, which each Spice branch must keep until up
   from this branch, since an older server refuses the longer `COMM_INIT`; with neither set, `COMM_INIT` is
   upstream's. Drop each once upstream has an equivalent.
 
+- **A JSON schema `pattern` whose repetition range is out of order (`a{3,1}`) fails the conversion**,
+  `common/json-schema-to-grammar.cpp`, not upstream. Since ggml-org/llama.cpp#29497 `build_repetition` raises a maximum
+  below the minimum to the minimum, so such a pattern, which is not a valid regex, became a grammar for `a{3,3}`; before
+  it the grammar kept the range and the grammar parser refused it. The converter reports the pattern as invalid, in the
+  parser's words for the same mistake. `tests/test-json-schema-to-grammar.cpp` has the case, and Spice's `llama-cpp`
+  crate tests that such a schema is refused.
+
 Each Spice branch is `spiceai-<release>`: the upstream release tag with the Spice commits on top, made by
-merging the tag into the previous Spice branch (`spiceai-v1.1.0` is `spiceai-b12600` with `v1.1.0` merged in,
+merging the tag into the previous Spice branch (`spiceai-b13358` is `spiceai-v1.1.0` with upstream `master` at
+`08c00f2be` merged in, 20 commits past its newest build tag `b13338` and the 13358th commit, which is the number an
+upstream build of it carries; `spiceai-v1.1.0` is `spiceai-b12600` with `v1.1.0` merged in,
 `spiceai-b12600` is `spiceai-v1.0.0` with `b12600` merged in, `spiceai-v1.0.0` is `spiceai-b11999` with `v1.0.0` merged in, and
 `spiceai-b11999` is `spiceai-b11803` with `b11984`, then `b11999`, merged in). Its tip is tagged `<release>-spiceai.<n>`, a name apart from the
 branch's so neither is ambiguous, with `<n>` counting re-packagings of one release. To move

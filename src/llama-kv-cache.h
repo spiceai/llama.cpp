@@ -300,6 +300,9 @@ public:
     // token of seq_id at the largest cached position <= p, LLAMA_TOKEN_NULL if none or no cell ext
     llama_token seq_pos_tok_le(llama_seq_id seq_id, llama_pos p) const;
 
+    // collect cell indices in [0, n_kv) for seq_id with position in [p0, p1)
+    void get_cells_in_pos_range(llama_seq_id seq_id, llama_pos p0, llama_pos p1, uint32_t n_kv, std::vector<uint32_t> & res) const;
+
 private:
     // see llama_kv_pad_pow2
     const bool pad_pow2;
