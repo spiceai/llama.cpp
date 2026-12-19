@@ -104,7 +104,8 @@ It also carries these source patches, which each Spice branch must keep until up
   crate tests that such a schema is refused.
 
 Each Spice branch is `spiceai-<release>`: the upstream release tag with the Spice commits on top, made by
-merging the tag into the previous Spice branch (`spiceai-b13358` is `spiceai-v1.1.0` with upstream `master` at
+merging the tag into the previous Spice branch (`spiceai-v1.2.0` is `spiceai-b13358` with `v1.2.0` merged in, 10 commits
+past `b13358`; `spiceai-b13358` is `spiceai-v1.1.0` with upstream `master` at
 `08c00f2be` merged in, 20 commits past its newest build tag `b13338` and the 13358th commit, which is the number an
 upstream build of it carries; `spiceai-v1.1.0` is `spiceai-b12600` with `v1.1.0` merged in,
 `spiceai-b12600` is `spiceai-v1.0.0` with `b12600` merged in, `spiceai-v1.0.0` is `spiceai-b11999` with `v1.0.0` merged in, and
