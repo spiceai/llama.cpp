@@ -1,4 +1,4 @@
 /// The llama.cpp release these sources are.
 pub const fn llama_cpp_src_release() -> &'static str {
-    "b13358"
+    "v1.2.0"
 }
