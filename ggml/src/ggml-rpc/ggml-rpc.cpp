@@ -1184,15 +1184,27 @@ rpc_dispatcher::~rpc_dispatcher() {
     }
 }
 
-static std::shared_ptr<rpc_dispatcher> get_dispatcher(const std::string & endpoint) {
-    static std::mutex mutex;
-    std::lock_guard<std::mutex> lock(mutex);
-    static std::unordered_map<std::string, std::weak_ptr<rpc_dispatcher>> dispatchers;
+// each endpoint's connection, which its backends and buffers share
+struct rpc_dispatchers {
+    std::mutex mutex;
+    std::unordered_map<std::string, std::weak_ptr<rpc_dispatcher>> by_endpoint;
+};
 
-    auto it = dispatchers.find(endpoint);
-    if (it != dispatchers.end()) {
-        // a failed connection stays failed: what loads next connects again
-        if (auto dispatcher = it->second.lock(); dispatcher && !dispatcher->failed()) {
+static rpc_dispatchers & get_dispatchers() {
+    static rpc_dispatchers dispatchers;
+    return dispatchers;
+}
+
+static std::shared_ptr<rpc_dispatcher> get_dispatcher(const std::string & endpoint) {
+    rpc_dispatchers & dispatchers = get_dispatchers();
+    std::lock_guard<std::mutex> lock(dispatchers.mutex);
+
+    // a failed connection stays the endpoint's connection while anything holds it: the work of a model on it fails at
+    // once, without a connect that can block for minutes on a lost host or a buffer on a new server that holds none of
+    // the model's tensors; what loads once nothing holds it connects again
+    auto it = dispatchers.by_endpoint.find(endpoint);
+    if (it != dispatchers.by_endpoint.end()) {
+        if (auto dispatcher = it->second.lock()) {
             return dispatcher;
         }
     }
@@ -1201,8 +1213,19 @@ static std::shared_ptr<rpc_dispatcher> get_dispatcher(const std::string & endpoi
     if (!dispatcher->start(endpoint)) {
         return nullptr;
     }
-    dispatchers[endpoint] = dispatcher;
+    dispatchers.by_endpoint[endpoint] = dispatcher;
     return dispatcher;
+}
+
+bool ggml_backend_rpc_connection_failed(const char * endpoint) {
+    rpc_dispatchers & dispatchers = get_dispatchers();
+    std::lock_guard<std::mutex> lock(dispatchers.mutex);
+    auto it = dispatchers.by_endpoint.find(endpoint);
+    if (it == dispatchers.by_endpoint.end()) {
+        return false;
+    }
+    auto dispatcher = it->second.lock();
+    return dispatcher && dispatcher->failed();
 }
 
 static void ggml_backend_rpc_buffer_free_buffer(ggml_backend_buffer_t buffer) {
@@ -1577,6 +1600,9 @@ static size_t ggml_backend_rpc_buffer_type_get_alloc_size(ggml_backend_buffer_ty
             return min_size;
         }
         const auto response = dispatcher->call<RPC_CMD_GET_ALLOC_SIZE>(request);
+        if (dispatcher->failed()) {
+            return min_size;
+        }
 
         {
             std::lock_guard<std::mutex> lock(cache_mutex);
@@ -1890,6 +1916,9 @@ ggml_backend_buffer_type_t ggml_backend_rpc_buffer_type(const char * endpoint, u
     }
     size_t alignment = get_alignment(dispatcher, device);
     size_t max_size = get_max_size(dispatcher, device);
+    if (dispatcher->failed()) {
+        return nullptr;
+    }
     ggml_backend_rpc_buffer_type_context * buft_ctx = new ggml_backend_rpc_buffer_type_context {
         /* .endpoint  = */ endpoint,
         /* .device    = */ device,
@@ -4924,7 +4953,7 @@ static uint32_t ggml_backend_rpc_get_device_count(const char * endpoint, uint8_t
     if (dispatcher == nullptr) {
         return 0;
     }
-    rpc_msg_device_count_rsp response;
+    rpc_msg_device_count_rsp response = {};
     dispatcher->send(RPC_CMD_DEVICE_COUNT, nullptr, 0, nullptr, 0, &response, sizeof(response));
     op_caps = dispatcher->server_op_caps();
     return response.device_count;

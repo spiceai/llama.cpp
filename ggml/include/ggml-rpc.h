@@ -32,6 +32,12 @@ GGML_BACKEND_API ggml_backend_buffer_type_t ggml_backend_rpc_buffer_type(const c
 
 GGML_BACKEND_API void ggml_backend_rpc_get_device_memory(const char * endpoint, uint32_t device, size_t * free, size_t * total);
 
+// Whether this process's connection to the RPC server at endpoint failed: the server stopped, the connection broke, or
+// the server answered with something other than the reply. The backends and buffers on it fail their work from then on
+// (ggml_backend_get_status), and so does every new one, until none is left and the next one connects again. False while
+// the connection works, or when the process holds none.
+GGML_BACKEND_API bool ggml_backend_rpc_connection_failed(const char * endpoint);
+
 GGML_BACKEND_API void ggml_backend_rpc_start_server(
         const char * endpoint,
         const char * cache_dir,

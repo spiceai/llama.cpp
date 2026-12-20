@@ -31,5 +31,15 @@ pid=$!
 wait_for_port "$port"
 
 # the client stops the server itself, once it has computed a graph there
-"$client" "$endpoint" "$pid"
+status=0
+"$client" "$endpoint" "$pid" 2>"$test_dir/client.log" || status=$?
+cat "$test_dir/client.log" >&2
 wait "$pid" 2>/dev/null || true
+[ "$status" -eq 0 ] || exit "$status"
+
+# only the last backend, made once nothing holds the failed connection, tries to connect again
+attempts=$(grep -c "Failed to connect" "$test_dir/client.log" || true)
+if [ "$attempts" -ne 1 ]; then
+    echo "expected 1 connection attempt after the server stopped, got $attempts" >&2
+    exit 1
+fi

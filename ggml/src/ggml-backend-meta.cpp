@@ -2210,9 +2210,17 @@ static ggml_backend_buffer_t ggml_backend_meta_buffer_type_alloc_buffer(ggml_bac
     std::vector<ggml_backend_buffer_t> bufs;
     bufs.reserve(n_simple_bufts);
     for (size_t i = 0; i < n_simple_bufts; i++) {
-        bufs.push_back(ggml_backend_buft_alloc_buffer(ggml_backend_meta_buft_simple_buft(buft, i), size));
-        GGML_ASSERT(bufs.back() != nullptr);
-        max_size = std::max(max_size, ggml_backend_buffer_get_size(bufs.back()));
+        ggml_backend_buffer_t buf = ggml_backend_buft_alloc_buffer(ggml_backend_meta_buft_simple_buft(buft, i), size);
+        if (buf == nullptr) {
+            // a device without the memory, or an RPC server that stopped: the split gets no buffer, as a device would
+            GGML_LOG_ERROR("%s: device %zu of %s could not allocate %zu bytes\n", __func__, i, ggml_backend_buft_name(buft), size);
+            for (ggml_backend_buffer_t allocated : bufs) {
+                ggml_backend_buffer_free(allocated);
+            }
+            return nullptr;
+        }
+        bufs.push_back(buf);
+        max_size = std::max(max_size, ggml_backend_buffer_get_size(buf));
     }
     ggml_backend_meta_buffer_context * buf_ctx = new ggml_backend_meta_buffer_context(stc_static, stc_compute_0, stc_compute_1, bufs);
 
@@ -2269,7 +2277,17 @@ static ggml_backend_buffer_t ggml_backend_meta_buffer_type_alloc_buffer_n(ggml_b
                 t->buffer = meta_buf_ctx->bufs[i].get();
             }
         }
-        GGML_ASSERT(meta_buf_ctx->bufs[i]);
+        if (!meta_buf_ctx->bufs[i]) {
+            // as in ggml_backend_meta_buffer_type_alloc_buffer: the tensors get no buffer
+            GGML_LOG_ERROR("%s: device %zu of %s could not allocate its share of %d tensors\n", __func__, i,
+                           ggml_backend_buft_name(buft), n_tensors);
+            for (int j = 0; j < n_tensors; j++) {
+                tensors[j]->buffer = nullptr;
+                tensors[j]->data   = nullptr;
+            }
+            ggml_backend_buffer_free(meta_buf);
+            return nullptr;
+        }
         meta_buf->size = std::max(meta_buf->size, ggml_backend_buffer_get_size(meta_buf_ctx->bufs[i].get()));
     }
     return meta_buf;
