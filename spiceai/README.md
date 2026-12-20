@@ -47,6 +47,15 @@ It also carries these source patches, which each Spice branch must keep until up
   reduction runs, as the NCCL and mesh paths already did for themselves; the client sends only dense F32 partials.
   `tests/test-rpc-comm-allreduce.cpp` pairs two servers and sends partials over the wire. Take upstream's once a release
   checks this.
+- **`SUPPORTS_OP` answers "not supported" for an op whose params hold client pointers** (`ggml/src/ggml-rpc/ggml-rpc.cpp`,
+  `rpc_server::supports_op`), not upstream: `GGML_OP_CUSTOM` and the `MAP_CUSTOM` ops, as `SUPPORTS_OP_BATCH` and
+  `GRAPH_COMPUTE` already do. `tests/test-rpc-copy-tensor.cpp` has the case. Take upstream's once a release checks this.
+- **The fused MoE weighted reduction rounds as the nodes it replaces** (`ggml/src/ggml-cuda/moe-weighted-reduction.cu`),
+  not upstream. Each product and partial sum is rounded to the experts' type and nothing is contracted into a fused
+  multiply-add, so the result is the unfused MUL, VIEW and ADD nodes' bit for bit. Whether the fusion applies depends
+  on the graph's allocation, which over RPC the client makes, so before this the same decode could fuse on one step and
+  not the next, and a tensor-split Qwen MoE's logits changed with graph reuse (`test-llama-archs --graph-slots` over two
+  CUDA RPC servers). Take upstream's once a release rounds the same way.
 - **DFlash drafters over GLM-5.3-Flash (`glm5-next`)**, `src/models/glm5-next.cpp`, not upstream. The same
   layer-input recording for `glm5-next`, which has no hook for it, so a DFlash draft over it aborts in
   `llm_graph_result::set_outputs` (layer input tensor is null).
