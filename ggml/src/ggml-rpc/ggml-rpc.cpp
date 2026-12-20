@@ -2356,7 +2356,8 @@ bool rpc_server::supports_op(const rpc_msg_supports_op_req & request, rpc_msg_su
         return false;
     }
     ggml_backend_dev_t dev = ggml_backend_get_device(backends[request.device]);
-    response.result = ggml_backend_dev_supports_op(dev, op);
+    // as SUPPORTS_OP_BATCH: an op whose params hold the client's pointers is never supported here
+    response.result = !rpc_op_has_client_pointers(op) && ggml_backend_dev_supports_op(dev, op);
     LOG_DBG2("[%s] device: %u, op: %s -> %d\n", __func__, request.device, rpc_log_format_tensor(op).c_str(), response.result);
     return true;
 }
