@@ -1011,6 +1011,63 @@ static bool set_no_sigpipe(sockfd_t sockfd) {
 #endif
 }
 
+// TCP keepalive, for a peer whose host stops answering without closing the connection (it lost power, or the network
+// between the two broke): an idle connection is probed after RPC_KEEPALIVE_IDLE_S and fails once RPC_KEEPALIVE_COUNT
+// probes RPC_KEEPALIVE_INTERVAL_S apart go unanswered, about two minutes, where a receive would otherwise wait for its
+// reply forever. The peer's kernel answers the probes however long its process computes, so a slow compute does not
+// trip it. Where the probes' timing cannot be set, the system's (hours) applies.
+static constexpr int RPC_KEEPALIVE_IDLE_S     = 60;
+static constexpr int RPC_KEEPALIVE_INTERVAL_S = 10;
+static constexpr int RPC_KEEPALIVE_COUNT      = 6;
+
+static bool set_keepalive(sockfd_t sockfd) {
+    int on = 1;
+    if (setsockopt(sockfd, SOL_SOCKET, SO_KEEPALIVE, (char *)&on, sizeof(int)) != 0) {
+        return false;
+    }
+    bool ok = true;
+    auto set = [&](int opt, int value) {
+        ok = ok && setsockopt(sockfd, IPPROTO_TCP, opt, (char *)&value, sizeof(int)) == 0;
+    };
+#if defined(TCP_KEEPIDLE)
+    set(TCP_KEEPIDLE, RPC_KEEPALIVE_IDLE_S);
+#elif defined(TCP_KEEPALIVE)
+    set(TCP_KEEPALIVE, RPC_KEEPALIVE_IDLE_S);
+#endif
+#if defined(TCP_KEEPINTVL)
+    set(TCP_KEEPINTVL, RPC_KEEPALIVE_INTERVAL_S);
+#endif
+#if defined(TCP_KEEPCNT)
+    set(TCP_KEEPCNT, RPC_KEEPALIVE_COUNT);
+#endif
+    (void) set;
+    return ok;
+}
+
+bool socket_t::keeps_alive() const {
+#ifdef _WIN32
+    using socklen_t = int;
+#endif
+    int on = 0;
+    socklen_t len = sizeof(on);
+    if (getsockopt(pimpl->fd, SOL_SOCKET, SO_KEEPALIVE, (char *)&on, &len) != 0 || on == 0) {
+        return false;
+    }
+#if defined(TCP_KEEPIDLE) || defined(TCP_KEEPALIVE)
+    int idle = 0;
+    len = sizeof(idle);
+#  if defined(TCP_KEEPIDLE)
+    const int idle_opt = TCP_KEEPIDLE;
+#  else
+    const int idle_opt = TCP_KEEPALIVE;
+#  endif
+    if (getsockopt(pimpl->fd, IPPROTO_TCP, idle_opt, (char *)&idle, &len) != 0 || idle != RPC_KEEPALIVE_IDLE_S) {
+        return false;
+    }
+#endif
+    return true;
+}
+
 static bool set_reuse_addr(sockfd_t sockfd) {
     int flag = 1;
     int ret = setsockopt(sockfd, SOL_SOCKET, SO_REUSEADDR, (char *)&flag, sizeof(int));
@@ -1030,6 +1087,10 @@ socket_ptr socket_t::accept() {
     }
     if (!set_no_sigpipe(client_socket_fd)) {
         LOG_ERROR("Failed to set SO_NOSIGPIPE\n");
+        return nullptr;
+    }
+    if (!set_keepalive(client_socket_fd)) {
+        LOG_ERROR("Failed to set TCP keepalive\n");
         return nullptr;
     }
     LOG_DBG("[%s] accepted client connection\n", __func__);
@@ -1110,6 +1171,10 @@ socket_ptr socket_t::connect(const char * host, int port) {
     }
     if (!set_no_sigpipe(sockfd)) {
         LOG_ERROR("Failed to set SO_NOSIGPIPE\n");
+        return nullptr;
+    }
+    if (!set_keepalive(sockfd)) {
+        LOG_ERROR("Failed to set TCP keepalive\n");
         return nullptr;
     }
     struct sockaddr_in addr;
