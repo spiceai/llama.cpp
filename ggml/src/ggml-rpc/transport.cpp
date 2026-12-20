@@ -1090,8 +1090,8 @@ socket_ptr socket_t::accept() {
         return nullptr;
     }
     if (!set_keepalive(client_socket_fd)) {
-        LOG_ERROR("Failed to set TCP keepalive\n");
-        return nullptr;
+        // the connection works without it: only a peer that stops answering waits on the system's timing
+        LOG_WARN("Failed to set TCP keepalive; a peer that stops answering is detected on the system's timing\n");
     }
     LOG_DBG("[%s] accepted client connection\n", __func__);
     return socket_ptr(new socket_t(std::move(owner)));
@@ -1174,8 +1174,8 @@ socket_ptr socket_t::connect(const char * host, int port) {
         return nullptr;
     }
     if (!set_keepalive(sockfd)) {
-        LOG_ERROR("Failed to set TCP keepalive\n");
-        return nullptr;
+        // the connection works without it: only a peer that stops answering waits on the system's timing
+        LOG_WARN("Failed to set TCP keepalive; a peer that stops answering is detected on the system's timing\n");
     }
     struct sockaddr_in addr;
     addr.sin_family = AF_INET;
