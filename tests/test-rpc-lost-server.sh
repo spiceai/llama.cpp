@@ -9,6 +9,7 @@ test_dir=$(mktemp -d)
 
 cleanup() {
     kill "${pid:-}" 2>/dev/null || true
+    kill "$(cat "$test_dir/restarted.pid" 2>/dev/null)" 2>/dev/null || true
     rm -rf "$test_dir"
 }
 trap cleanup EXIT
@@ -32,7 +33,7 @@ wait_for_port "$port"
 
 # the client stops the server itself, once it has computed a graph there
 status=0
-"$client" "$endpoint" "$pid" 2>"$test_dir/client.log" || status=$?
+"$client" "$endpoint" "$pid" "$server" "$test_dir/restarted.pid" 2>"$test_dir/client.log" || status=$?
 cat "$test_dir/client.log" >&2
 wait "$pid" 2>/dev/null || true
 [ "$status" -eq 0 ] || exit "$status"

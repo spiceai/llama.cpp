@@ -3,11 +3,22 @@
 #include "ggml-rpc.h"
 #include "ggml.h"
 
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <spawn.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 #include <thread>
+
+extern char ** environ;
 
 static ggml_backend_meta_split_state mirrored(const ggml_tensor * tensor, void * userdata) {
     GGML_UNUSED(tensor);
@@ -19,16 +30,71 @@ static ggml_backend_meta_split_state mirrored(const ggml_tensor * tensor, void *
     return state;
 }
 
+// ops whose layouts this test asks about only while the connection is failed, and again once a server is back: one
+// alone, the other in a graph
+static ggml_tensor * new_product(ggml_context * ctx) {
+    return ggml_mul(ctx, ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 8), ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 8));
+}
+
+static ggml_tensor * new_difference(ggml_context * ctx) {
+    return ggml_sub(ctx, ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 8), ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 8));
+}
+
+// what a llama context calls before it schedules each graph
+static void preprocess(ggml_backend_dev_t dev, ggml_cgraph * graph) {
+    auto fn = (ggml_backend_dev_graph_preprocess_t) ggml_backend_reg_get_proc_address(
+        ggml_backend_dev_backend_reg(dev), "ggml_backend_dev_graph_preprocess");
+    GGML_ASSERT(fn != nullptr);
+    fn(dev, graph);
+}
+
+static bool port_open(const std::string & host, int port) {
+    for (int i = 0; i < 600; i++) {
+        const int fd = socket(AF_INET, SOCK_STREAM, 0);
+        GGML_ASSERT(fd >= 0);
+        sockaddr_in addr = {};
+        addr.sin_family  = AF_INET;
+        addr.sin_port    = htons((uint16_t) port);
+        GGML_ASSERT(inet_pton(AF_INET, host.c_str(), &addr.sin_addr) == 1);
+        const bool open = connect(fd, (const sockaddr *) &addr, sizeof(addr)) == 0;
+        close(fd);
+        if (open) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    return false;
+}
+
+// starts the server binary on the endpoint again and writes its pid where the test script stops it
+static pid_t start_server(const char * binary, const std::string & host, const std::string & port, const char * pid_file) {
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+    const char * args[] = { binary, "--device", "CPU", "--host", host.c_str(), "--port", port.c_str(), nullptr };
+    pid_t pid = 0;
+    GGML_ASSERT(posix_spawn(&pid, binary, &actions, nullptr, const_cast<char **>(args), environ) == 0);
+    posix_spawn_file_actions_destroy(&actions);
+    FILE * f = fopen(pid_file, "w");
+    GGML_ASSERT(f != nullptr);
+    fprintf(f, "%d\n", (int) pid);
+    fclose(f);
+    return pid;
+}
+
 // A server that stops while a client holds a connection to it fails the client's later work, which the client's
 // backend reports through its status, and the client process goes on: a model split across nodes loses a node without
 // losing the node that serves it. Before, the first command to the stopped server aborted the client.
 
 int main(int argc, char ** argv) {
-    GGML_ASSERT(argc == 3);
+    GGML_ASSERT(argc == 5);
     ggml_backend_load_all();
 
     const char * endpoint = argv[1];
     const pid_t  server   = (pid_t) atoi(argv[2]);
+    const std::string host = std::string(endpoint).substr(0, std::string(endpoint).rfind(':'));
+    const std::string port = std::string(endpoint).substr(std::string(endpoint).rfind(':') + 1);
 
     ggml_backend_t backend = ggml_backend_rpc_init(endpoint, 0);
     GGML_ASSERT(backend != nullptr);
@@ -82,6 +148,19 @@ int main(int argc, char ** argv) {
     GGML_ASSERT(ggml_backend_graph_compute(backend, graph) == GGML_STATUS_FAILED);
     ggml_backend_tensor_get(sum, out, 0, sizeof(out));
 
+    // the failed connection supports no op, and answers nothing for a graph
+    ggml_init_params op_params = {
+        /* .mem_size   = */ 6*ggml_tensor_overhead() + ggml_graph_overhead(),
+        /* .mem_buffer = */ nullptr,
+        /* .no_alloc   = */ true,
+    };
+    ggml_context * op_ctx = ggml_init(op_params);
+    GGML_ASSERT(!ggml_backend_dev_supports_op(ggml_backend_get_device(backend), new_product(op_ctx)));
+    ggml_cgraph * asked = ggml_new_graph(op_ctx);
+    ggml_build_forward_expand(asked, new_difference(op_ctx));
+    preprocess(ggml_backend_get_device(backend), asked);
+    ggml_free(op_ctx);
+
     // a buffer on the failed connection is refused, as by a device without the memory, and so is a split's buffer
     GGML_ASSERT(ggml_backend_buft_alloc_buffer(ggml_backend_get_default_buffer_type(backend), 64) == nullptr);
     GGML_ASSERT(ggml_backend_buft_alloc_buffer(split_buft, 64) == nullptr);
@@ -111,6 +190,20 @@ int main(int argc, char ** argv) {
 
     // a new backend connects again, rather than take the failed connection: nothing listens there now
     GGML_ASSERT(ggml_backend_rpc_init(endpoint, 0) == nullptr);
+
+    // a server back on the endpoint runs the ops it supports, those asked about while the connection was failed too
+    const pid_t restarted = start_server(argv[3], host, port, argv[4]);
+    GGML_ASSERT(port_open(host, std::stoi(port)));
+    ggml_backend_t again = ggml_backend_rpc_init(endpoint, 0);
+    GGML_ASSERT(again != nullptr);
+    GGML_ASSERT(ggml_backend_get_status(again) == GGML_STATUS_SUCCESS);
+    op_ctx = ggml_init(op_params);
+    GGML_ASSERT(ggml_backend_dev_supports_op(ggml_backend_get_device(again), new_product(op_ctx)));
+    GGML_ASSERT(ggml_backend_dev_supports_op(ggml_backend_get_device(again), new_difference(op_ctx)));
+    ggml_free(op_ctx);
+    ggml_backend_free(again);
+    GGML_ASSERT(kill(restarted, SIGKILL) == 0);
+    waitpid(restarted, nullptr, 0);
 
     printf("ok\n");
     return 0;

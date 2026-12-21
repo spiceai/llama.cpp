@@ -4745,6 +4745,10 @@ static void ggml_backend_rpc_device_supports_op_prefetch(ggml_backend_dev_t dev,
     rpc_writer writer = serialize_graph(ctx->device, graph, dispatcher.get());
     std::vector<uint8_t> response(graph->n_nodes);
     dispatcher->send(RPC_CMD_SUPPORTS_OP_BATCH, writer.data(), writer.size(), nullptr, 0, response.data(), response.size());
+    if (dispatcher->failed()) {
+        // no answer came back: the next connection asks again
+        return;
+    }
 
     std::lock_guard<std::mutex> lock(ctx->supports_op_mutex);
     for (int i = 0; i < graph->n_nodes; i++) {
@@ -4775,6 +4779,10 @@ static bool ggml_backend_rpc_device_supports_op(ggml_backend_dev_t dev, const st
     request.device = ctx->device;
     serialize_op(op, request.tensor, request.srcs, request.view_srcs, dispatcher.get());
     const bool result = dispatcher->call<RPC_CMD_SUPPORTS_OP>(request).result != 0;
+    if (dispatcher->failed()) {
+        // no answer came back: the next connection asks again
+        return false;
+    }
 
     std::lock_guard<std::mutex> lock(ctx->supports_op_mutex);
     ctx->supports_op_cache[key] = result;
