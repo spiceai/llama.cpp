@@ -10,6 +10,7 @@
 #include "../src/llama-ext.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cinttypes>
 #include <cmath>
 #include <cstddef>
@@ -1757,6 +1758,25 @@ static bool add_rpc_servers(const std::string & servers) {
     return !rpc_devices.empty();
 }
 
+static bool supports_cached_expert_matmul(
+        ggml_backend_dev_t dev, const gguf_context * fixture, llm_arch arch, const llama_context_params & params) {
+    const auto dim = [&](llm_kv key) {
+        return gguf_get_val_u32(fixture, gguf_find_key(fixture, llama_arch_kv_name(arch, key).c_str()));
+    };
+    const int64_t n_ff   = dim(LLM_KV_EXPERT_FEED_FORWARD_LENGTH);
+    const int64_t n_embd = dim(LLM_KV_EMBEDDING_LENGTH);
+    const int64_t n_used = dim(LLM_KV_EXPERT_USED_COUNT);
+    const int64_t slots  = n_used*params.n_ubatch;
+
+    // Like llama_moe_cache, use a view of the bank. Some devices can only multiply packed weights.
+    ggml_context_ptr ctx(ggml_init({5*ggml_tensor_overhead(), nullptr, true}));
+    ggml_tensor * bank = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, n_ff, n_embd, slots);
+    ggml_tensor * w    = ggml_view_tensor(ctx.get(), bank);
+    ggml_tensor * x    = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, n_ff, n_used, 1);
+    ggml_tensor * ids  = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_I32, n_used, 1);
+    return ggml_backend_dev_supports_op(dev, ggml_mul_mat_id(ctx.get(), w, x, ids));
+}
+
 static int test_backends(const std::string & arch_filter, const size_t seed, const float stdev, const int verbosity, const char * target_backend) {
     struct user_data_t {
         struct {
@@ -1765,6 +1785,7 @@ static int test_backends(const std::string & arch_filter, const size_t seed, con
         } log_old;
 
         int verbosity;
+        std::atomic<bool> rejected_cache{false};
 
         user_data_t(int verbosity) : verbosity(verbosity) {
             llama_log_get(&log_old.callback, &log_old.user_data);
@@ -1773,7 +1794,10 @@ static int test_backends(const std::string & arch_filter, const size_t seed, con
     user_data_t ud(verbosity);
 
     llama_log_set([](ggml_log_level level, const char * text, void * user_data) {
-        const user_data_t * ud = (const user_data_t *) user_data;
+        user_data_t * ud = (user_data_t *) user_data;
+        if (level == GGML_LOG_LEVEL_ERROR && strstr(text, "experts not in host memory need the MoE cache")) {
+            ud->rejected_cache = true;
+        }
         int verbosity = common_log_get_verbosity(level);
         if (verbosity <= ud->verbosity) {
             ud->log_old.callback(level, text, ud->log_old.user_data);
@@ -1935,6 +1959,18 @@ static int test_backends(const std::string & arch_filter, const size_t seed, con
                     if (logits_cpu.empty()) {
                         model_and_ctx_cpu = get_model_and_ctx(gguf_ctx.get(), nullptr, seed, stdev, {}, LLAMA_SPLIT_MODE_LAYER, encode);
                         logits_cpu = get_logits(model_and_ctx_cpu.first.get(), model_and_ctx_cpu.second.get(), tokens, encode);
+                    }
+                    const auto params = get_ctx_params(encode, dc.moe_cache_size);
+                    if (overrides == non_host_experts_overrides && !supports_cached_expert_matmul(dc.devs.front(), gguf_ctx.get(), arch, params)) {
+                        auto model = get_model(gguf_ctx.get(), nullptr, seed, stdev, dc.devs, dc.split_mode, overrides);
+                        ud.rejected_cache = false;
+                        llama_context_ptr ctx(llama_init_from_model(model.get(), params));
+                        if (ctx || !ud.rejected_cache) {
+                            throw std::runtime_error("expected non-host expert cache rejection");
+                        }
+                        LOG(" cache rejected as expected (device cannot multiply the expert view)\n");
+                        n_tests++;
+                        continue;
                     }
                     if (dc.split_mode != LLAMA_SPLIT_MODE_TENSOR || llama_arch_supports_sm_tensor(arch)) {
                         test_executed = true;
