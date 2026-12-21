@@ -137,7 +137,21 @@ static void test_lost_backend(ggml_backend_dev_t meta, ggml_backend_dev_t cpu, p
     GGML_ASSERT(local != nullptr);
     GGML_ASSERT(ggml_backend_sched_split_graph(sched, pending_update));
     GGML_ASSERT(ggml_backend_sched_get_tensor_backend(sched, pending) == backends[1]);
+
+    // The CPU has no fallback for flash attention with a BF16 query.
+    ggml_backend_sched_reset(sched);
+    ggml_context * attn_ctx = ggml_init(cache_params);
+    ggml_tensor * q = ggml_new_tensor_1d(attn_ctx, GGML_TYPE_BF16, 64);
+    ggml_tensor * k = ggml_new_tensor_1d(attn_ctx, GGML_TYPE_BF16, 64);
+    ggml_tensor * v = ggml_new_tensor_1d(attn_ctx, GGML_TYPE_BF16, 64);
+    ggml_tensor * attn = ggml_flash_attn_ext(attn_ctx, q, k, v, nullptr, 1.0f, 0.0f, 0.0f);
+    GGML_ASSERT(!ggml_backend_supports_op(backends[1], attn));
+    ggml_cgraph * no_fallback = ggml_new_graph(attn_ctx);
+    ggml_build_forward_expand(no_fallback, attn);
+    GGML_ASSERT(!ggml_backend_sched_split_graph(sched, no_fallback));
+
     ggml_backend_sched_free(sched);
+    ggml_free(attn_ctx);
     ggml_backend_buffer_free(local);
     ggml_free(pending_ctx);
     ggml_backend_buffer_free(split_buffer);

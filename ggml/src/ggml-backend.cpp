@@ -1867,6 +1867,15 @@ bool ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
         for (int b = 0; b < sched->n_backends && *cur_backend_id == -1; b++) {
             ggml_backend_sched_set_if_supported(sched, node, b, cur_backend_id);
         }
+        if (*cur_backend_id == -1) {
+            // A failed device may be the only one that can run this operation.
+            for (int b = 0; b < sched->n_backends; b++) {
+                if (ggml_backend_get_status(sched->backends[b]) != GGML_STATUS_SUCCESS) {
+                    ggml_backend_sched_reset(sched);
+                    return false;
+                }
+            }
+        }
         GGML_ASSERT(*cur_backend_id != -1);
     }
 
