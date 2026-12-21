@@ -1,7 +1,6 @@
-// RPC answers every op as supported without asking the server, and a server sent an op its backend cannot run aborts
-// (Metal: "unsupported op"). A row split across RPC devices (the DSpark drafter's head under a tensor split) may take each
-// row's argmax through GGML_OP_ARGMAX_PART and GGML_OP_ARGMAX_MERGE only where every device runs them, so RPC answers for
-// those two from the server's HELLO, which says whether every backend the server serves runs them.
+// A server sent an op its backend cannot run aborts (Metal: "unsupported op"). A row split across RPC devices (the DSpark
+// drafter's head under a tensor split) may take each row's argmax through GGML_OP_ARGMAX_PART and GGML_OP_ARGMAX_MERGE only
+// where every device runs them, so an RPC device must answer for those two as its server's backend does (SUPPORTS_OP).
 //
 // Over two servers on device argv[3], both on this host: each RPC device, and a meta device over the two, must answer for
 // both ops as device argv[3] answers here. Then the product of a matrix split by rows across the two devices is reduced to

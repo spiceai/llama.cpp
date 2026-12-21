@@ -14,6 +14,7 @@ static ggml_backend_meta_split_state mirrored(const ggml_tensor * tensor, void *
     GGML_UNUSED(userdata);
     ggml_backend_meta_split_state state = {};
     state.axis       = GGML_BACKEND_SPLIT_AXIS_MIRRORED;
+    state.nr[0]      = 1;
     state.n_segments = 1;
     return state;
 }

@@ -10,12 +10,13 @@ extern "C" {
 // patch, so peers that differ in their ops or commands must differ in the major to refuse each other at connect rather
 // than run each other's ops as others. This branch's ops (GGML_OP_ARGMAX_PART, GGML_OP_ARGMAX_MERGE) and commands differ
 // from upstream's, so its major is upstream's plus 100 or more, and never equals one upstream sends. It also goes up
-// whenever this branch's op numbers move: 110 at v1.0.0, 111 since b12600, where upstream's GGML_OP_SLEEP
-// moved GGML_OP_ARGMAX_PART and GGML_OP_ARGMAX_MERGE up by one, and 112 since v1.1.0, where upstream's
-// GGML_OP_SIGMOID_BACK moved them up by one again.
-#define RPC_PROTO_MAJOR_VERSION    112
+// whenever this branch's op or command numbers move: 110 at v1.0.0, 111 since b12600, where upstream's GGML_OP_SLEEP
+// moved GGML_OP_ARGMAX_PART and GGML_OP_ARGMAX_MERGE up by one, 112 since v1.1.0, where upstream's
+// GGML_OP_SIGMOID_BACK moved them up by one again, and 114 since b13358, where upstream's major went from 10 to 12 and
+// its SUPPORTS_OP_BATCH and SUPPORTS_OP commands moved RPC_CMD_SET_TENSOR_MULTI up by two.
+#define RPC_PROTO_MAJOR_VERSION    114
 #define RPC_PROTO_MINOR_VERSION    0
-#define RPC_PROTO_PATCH_VERSION    2
+#define RPC_PROTO_PATCH_VERSION    0
 
 #ifdef  __cplusplus
 static_assert(GGML_OP_COUNT == 103, "GGML_OP_COUNT has changed - update RPC_PROTO_MAJOR_VERSION (the handshake ignores the patch)");

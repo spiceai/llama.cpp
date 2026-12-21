@@ -8,6 +8,8 @@
 //   the check and then failed ggml_backend_tensor_set/get's assert, which ended the server.
 // - MEMSET_TENSOR, SET_TENSOR_2D and GET_TENSOR_2D already checked both bounds without wrapping; they are covered so
 //   that they keep doing so.
+// - SUPPORTS_OP answers "not supported" for an op whose params hold client pointers (GGML_OP_CUSTOM and the MAP_CUSTOM
+//   ops), as SUPPORTS_OP_BATCH and GRAPH_COMPUTE already do.
 //
 // Each case runs against its own server, in a child process, so that one the request ends is told apart from one that
 // refuses it (and closes the connection) and lives on. The client speaks the wire protocol itself, as an attacker
@@ -16,6 +18,7 @@
 #include "ggml-backend.h"
 #include "ggml-rpc.h"
 #include "ggml.h"
+#include "ggml-impl.h"
 #include "ggml-rpc/transport.h"
 
 #include <algorithm>
@@ -65,13 +68,15 @@ struct get_req     { wire_tensor tensor; uint64_t offset; uint64_t size; };
 struct get_2d_req  { wire_tensor tensor; uint64_t offset; uint64_t size; uint64_t n_copies; uint64_t stride; };
 struct copy_req    { wire_tensor src; wire_tensor dst; };
 struct copy_rsp    { uint8_t result; };
+struct supports_op_req { uint32_t device; wire_tensor tensor; wire_tensor srcs[GGML_MAX_SRC]; wire_tensor view_srcs[1 + GGML_MAX_SRC]; };
+struct supports_op_rsp { uint8_t result; };
 #pragma pack(pop)
 
 // the command numbers of ggml-rpc.cpp's rpc_cmd
 enum : uint8_t {
     CMD_ALLOC_BUFFER = 0, CMD_BUFFER_GET_BASE = 3, CMD_BUFFER_CLEAR = 5, CMD_SET_TENSOR = 6, CMD_SET_TENSOR_HASH = 7,
     CMD_GET_TENSOR = 8, CMD_COPY_TENSOR = 9, CMD_HELLO = 14, CMD_MEMSET_TENSOR = 17, CMD_SET_TENSOR_2D = 18,
-    CMD_GET_TENSOR_2D = 19, CMD_SET_TENSOR_MULTI = 23,
+    CMD_GET_TENSOR_2D = 19, CMD_SUPPORTS_OP = 24, CMD_SET_TENSOR_MULTI = 25,
 };
 
 static constexpr uint64_t BUF_SIZE   = 4096;
@@ -399,6 +404,27 @@ int main() {
                 return send_cmd(s.sock, CMD_GET_TENSOR_2D, &req, sizeof(req)) && recv_rsp(s.sock, out.data(), out.size());
             }, note), outcome::refused, note);
         }
+    }
+
+    // SUPPORTS_OP of a GGML_OP_CUSTOM node whose params hold a pointer the server has not mapped: the server answers
+    // "not supported" and serves on
+    note.clear();
+    {
+        const outcome got = run_case([](session & s, std::string & n) {
+            supports_op_req req = {};
+            req.tensor    = f32_tensor(0, 0, N_FLOATS);
+            req.tensor.id = 1;
+            req.tensor.op = GGML_OP_CUSTOM;
+            ggml_custom_op_params params = {};
+            params.userdata = (void *) (uintptr_t) 0x40000000;
+            memcpy(req.tensor.op_params, &params, sizeof(params));
+            supports_op_rsp rsp = {};
+            if (!call(s.sock, CMD_SUPPORTS_OP, req, rsp)) return false;
+            n = rsp.result == 0 ? "not supported" : "supported";
+            return true;
+        }, note);
+        expect("SUPPORTS_OP of a custom op whose params point outside the server", got,
+               got == outcome::done && note != "not supported" ? outcome::refused : outcome::done, note);
     }
 
     std::remove((g_cache_dir + "/" + hash_name).c_str());

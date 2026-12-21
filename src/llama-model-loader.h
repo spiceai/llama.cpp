@@ -68,6 +68,7 @@ struct llama_model_loader {
     static const int TENSOR_SKIP_IF_VIRTUAL = 1 << 3;
     static const int TENSOR_ALLOW_RESHAPE   = 1 << 4;
     static const int TENSOR_READ_LAZY       = 1 << 5; // read rows on demand instead of loading whole tensor; requires mmap for now
+    static const int TENSOR_NO_SCALE        = 1 << 6; // this weight takes no dequantization scale
 
     int n_kv      = 0;
     int n_tensors = 0;
@@ -170,6 +171,9 @@ struct llama_model_loader {
 
     std::map<ctx_key, ggml_context_ptr, ctx_key_comparator> ctx_map;
 
+    // buffer types of the matmul weights, their scales are placed with them
+    std::unordered_map<std::string, ggml_backend_buffer_type_t> matmul_weight_bufts;
+
     // track tensors that had to be moved for debugging:
     size_t n_tensors_moved = 0;
     std::string first_tensor_moved_name;
@@ -233,7 +237,7 @@ struct llama_model_loader {
     // whether the F32 weight t_meta, used with op and placed in buft, loads as BF16: every value is
     // a BF16 value, buft is not a host buffer, every device behind buft keeps BF16 values as given
     // and holds the weight in a buffer of its own, and buft serves op at BF16
-    bool narrow_to_bf16(const llama_hparams & hparams, const ggml_tensor & t_meta, ggml_op op, ggml_backend_buffer_type_t buft, const llama_tensor_weight & w);
+    bool narrow_to_bf16(const llama_hparams & hparams, const ggml_tensor & t_meta, const ggml_tensor * scale_meta, ggml_op op, ggml_backend_buffer_type_t buft, const llama_tensor_weight & w);
 
     // whether dev can hold a weight narrowed to BF16, decided once per device: it does not hold weights in the mapped
     // file (with mmap), and a BF16 tensor in its default buffer type reads back the values it was given
