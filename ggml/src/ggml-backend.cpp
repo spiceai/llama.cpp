@@ -1657,51 +1657,28 @@ bool ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
     graph->uid = ggml_graph_next_uid();
 
     // pass 1: assign backends to ops with pre-allocated inputs
+    auto assign = [sched](ggml_tensor * tensor) {
+        int & backend_id = tensor_backend_id(tensor);
+        if (backend_id != -1) {
+            return true;
+        }
+        const auto id = ggml_backend_sched_backend_id_from_cur(sched, tensor);
+        if (!id) {
+            return false;
+        }
+        backend_id = *id;
+        return true;
+    };
     for (int i = 0; i < graph->n_leafs; i++) {
-        struct ggml_tensor * leaf = graph->leafs[i];
-        int * leaf_backend_id = &tensor_backend_id(leaf);
-        // do not overwrite user assignments
-        if (*leaf_backend_id == -1) {
-            const auto id = ggml_backend_sched_backend_id_from_cur(sched, leaf);
-            if (!id) {
-                return false;
-            }
-            *leaf_backend_id = *id;
+        if (!assign(graph->leafs[i])) {
+            ggml_backend_sched_reset(sched);
+            return false;
         }
     }
-
     for (int i = 0; i < graph->n_nodes; i++) {
-        struct ggml_tensor * node = graph->nodes[i];
-        int * node_backend_id = &tensor_backend_id(node);
-        // do not overwrite user assignments
-        if (*node_backend_id == -1) {
-            const auto id = ggml_backend_sched_backend_id_from_cur(sched, node);
-            if (!id) {
-                return false;
-            }
-            *node_backend_id = *id;
-
-#if 0
-            // src
-            if (node->op == GGML_OP_NONE) {
-                continue;
-            }
-
-            for (int j = 0; j < GGML_MAX_SRC; j++) {
-                struct ggml_tensor * src = node->src[j];
-                if (src == NULL) {
-                    continue;
-                }
-                int * src_backend_id = &tensor_backend_id(src);
-                if (*src_backend_id == -1) {
-                    const auto id = ggml_backend_sched_backend_id_from_cur(sched, src);
-                    if (!id) {
-                        return false;
-                    }
-                    *src_backend_id = *id;
-                }
-            }
-#endif
+        if (!assign(graph->nodes[i])) {
+            ggml_backend_sched_reset(sched);
+            return false;
         }
     }
 
@@ -1862,6 +1839,7 @@ bool ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
                     }
                 }
                 if (*cur_backend_id == -1 && ggml_backend_get_status(sched->backends[view_backend_id]) != GGML_STATUS_SUCCESS) {
+                    ggml_backend_sched_reset(sched);
                     return false;
                 }
                 GGML_ASSERT(*cur_backend_id != -1);
@@ -2861,11 +2839,10 @@ bool ggml_backend_sched_alloc_graph(ggml_backend_sched_t sched, struct ggml_cgra
     GGML_ASSERT(!sched->is_alloc);
 
     sched->cur_copy = sched->next_copy;
-    sched->next_copy = (sched->next_copy + 1) % sched->n_copies;
-
     if (!ggml_backend_sched_split_graph(sched, graph)) {
         return false;
     }
+    sched->next_copy = (sched->next_copy + 1) % sched->n_copies;
 
     if (!ggml_backend_sched_alloc_splits(sched)) {
         return false;

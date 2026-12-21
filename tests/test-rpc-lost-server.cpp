@@ -83,6 +83,69 @@ static pid_t start_server(const char * binary, const std::string & host, const s
     return pid;
 }
 
+static void test_lost_backend(ggml_backend_dev_t meta, ggml_backend_dev_t cpu, pid_t server) {
+    ggml_backend_t backends[] = { ggml_backend_dev_init(meta, nullptr), ggml_backend_dev_init(cpu, nullptr) };
+    GGML_ASSERT(backends[0] && backends[1]);
+    ggml_backend_sched_t sched = ggml_backend_sched_new(backends, nullptr, 2, 8, false, false);
+    ggml_init_params cache_params = {
+        /* .mem_size   = */ 5*ggml_tensor_overhead() + 2*ggml_graph_overhead(),
+        /* .mem_buffer = */ nullptr,
+        /* .no_alloc   = */ true,
+    };
+    ggml_context * cache_ctx = ggml_init(cache_params);
+    ggml_tensor * cache = ggml_new_tensor_1d(cache_ctx, GGML_TYPE_F32, 16);
+    ggml_backend_buffer_t split_buffer = ggml_backend_alloc_ctx_tensors(cache_ctx, backends[0]);
+    GGML_ASSERT(split_buffer != nullptr);
+    GGML_ASSERT(ggml_backend_dev_supports_op(meta, cache));
+    ggml_cgraph * healthy = ggml_new_graph(cache_ctx);
+    ggml_build_forward_expand(healthy, ggml_add_inplace(cache_ctx, cache, cache));
+    GGML_ASSERT(ggml_backend_sched_split_graph(sched, healthy));
+    GGML_ASSERT(ggml_backend_sched_get_n_splits(sched) > 0);
+    ggml_backend_sched_reset(sched);
+
+    // An in-place update must run on the split that holds its destination, even with a CPU in the scheduler.
+    ggml_cgraph * update = ggml_new_graph(cache_ctx);
+    ggml_tensor * row = ggml_new_tensor_1d(cache_ctx, GGML_TYPE_F32, 16);
+    ggml_tensor * idx = ggml_new_tensor_1d(cache_ctx, GGML_TYPE_I64, 1);
+    ggml_build_forward_expand(update, ggml_set_rows(cache_ctx, cache, row, idx));
+
+    // The first new operation support query discovers the loss.
+    GGML_ASSERT(ggml_backend_get_status(backends[0]) == GGML_STATUS_SUCCESS);
+    GGML_ASSERT(kill(server, SIGKILL) == 0);
+    GGML_ASSERT(waitpid(server, nullptr, 0) == server);
+    GGML_ASSERT(!ggml_backend_sched_split_graph(sched, update));
+    GGML_ASSERT(ggml_backend_sched_get_n_splits(sched) == 0);
+    GGML_ASSERT(ggml_backend_sched_get_tensor_backend(sched, cache) == nullptr);
+    GGML_ASSERT(ggml_backend_get_status(backends[0]) == GGML_STATUS_FAILED);
+    GGML_ASSERT(!ggml_backend_sched_alloc_graph(sched, update));
+    ggml_backend_sched_reset(sched);
+    GGML_ASSERT(!ggml_backend_sched_reserve(sched, update));
+    size_t sizes[2] = {};
+    GGML_ASSERT(!ggml_backend_sched_reserve_size(sched, update, sizes));
+
+    // A view must also keep its assigned backend when its source has no buffer yet.
+    ggml_backend_sched_reset(sched);
+    ggml_context * pending_ctx = ggml_init(cache_params);
+    ggml_tensor * pending = ggml_new_tensor_1d(pending_ctx, GGML_TYPE_F32, 32);
+    ggml_cgraph * pending_update = ggml_new_graph(pending_ctx);
+    ggml_build_forward_expand(pending_update, ggml_scale_inplace(pending_ctx, pending, 2.0f));
+    ggml_backend_sched_set_tensor_backend(sched, pending, backends[0]);
+    GGML_ASSERT(!ggml_backend_sched_split_graph(sched, pending_update));
+
+    GGML_ASSERT(ggml_backend_sched_get_tensor_backend(sched, pending) == nullptr);
+    ggml_backend_buffer_t local = ggml_backend_alloc_ctx_tensors(pending_ctx, backends[1]);
+    GGML_ASSERT(local != nullptr);
+    GGML_ASSERT(ggml_backend_sched_split_graph(sched, pending_update));
+    GGML_ASSERT(ggml_backend_sched_get_tensor_backend(sched, pending) == backends[1]);
+    ggml_backend_sched_free(sched);
+    ggml_backend_buffer_free(local);
+    ggml_free(pending_ctx);
+    ggml_backend_buffer_free(split_buffer);
+    ggml_free(cache_ctx);
+    ggml_backend_free(backends[0]);
+    ggml_backend_free(backends[1]);
+}
+
 // A server that stops while a client holds a connection to it fails the client's later work, which the client's
 // backend reports through its status, and the client process goes on: a model split across nodes loses a node without
 // losing the node that serves it. Before, the first command to the stopped server aborted the client.
@@ -135,22 +198,6 @@ int main(int argc, char ** argv) {
     GGML_ASSERT(split_buffer != nullptr);
     ggml_backend_buffer_free(split_buffer);
 
-    ggml_backend_t backends[] = { ggml_backend_dev_init(meta, nullptr), ggml_backend_dev_init(split_devs[0], nullptr) };
-    GGML_ASSERT(backends[0] && backends[1]);
-    ggml_backend_sched_t sched = ggml_backend_sched_new(backends, nullptr, 2, 8, false, false);
-    ggml_init_params cache_params = params;
-    cache_params.mem_size += ggml_graph_overhead();
-    ggml_context * cache_ctx = ggml_init(cache_params);
-    ggml_tensor * cache = ggml_new_tensor_1d(cache_ctx, GGML_TYPE_F32, 16);
-    split_buffer = ggml_backend_alloc_ctx_tensors(cache_ctx, backends[0]);
-    GGML_ASSERT(split_buffer != nullptr);
-    GGML_ASSERT(ggml_backend_dev_supports_op(meta, cache));
-    ggml_cgraph * healthy = ggml_new_graph(cache_ctx);
-    ggml_build_forward_expand(healthy, ggml_add_inplace(cache_ctx, cache, cache));
-    GGML_ASSERT(ggml_backend_sched_split_graph(sched, healthy));
-    GGML_ASSERT(ggml_backend_sched_get_n_splits(sched) > 0);
-    ggml_backend_sched_reset(sched);
-
     GGML_ASSERT(kill(server, SIGKILL) == 0);
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
 
@@ -160,32 +207,6 @@ int main(int argc, char ** argv) {
     ggml_backend_synchronize(backend);
     GGML_ASSERT(ggml_backend_get_status(backend) == GGML_STATUS_FAILED);
     GGML_ASSERT(ggml_backend_rpc_connection_failed(endpoint));
-
-    // An in-place update must run on the split that holds its destination, even with a CPU in the scheduler.
-    ggml_cgraph * update = ggml_new_graph(cache_ctx);
-    ggml_build_forward_expand(update, ggml_scale_inplace(cache_ctx, cache, 2.0f));
-    GGML_ASSERT(ggml_backend_get_status(backends[0]) == GGML_STATUS_FAILED);
-    GGML_ASSERT(!ggml_backend_sched_alloc_graph(sched, update));
-    ggml_backend_sched_reset(sched);
-    GGML_ASSERT(!ggml_backend_sched_reserve(sched, update));
-    size_t sizes[2] = {};
-    GGML_ASSERT(!ggml_backend_sched_reserve_size(sched, update, sizes));
-
-    // A view must also keep its assigned backend when its source has no buffer yet.
-    ggml_backend_sched_reset(sched);
-    ggml_context * pending_ctx = ggml_init(params);
-    ggml_tensor * pending = ggml_new_tensor_1d(pending_ctx, GGML_TYPE_F32, 32);
-    ggml_cgraph * pending_update = ggml_new_graph(pending_ctx);
-    ggml_build_forward_expand(pending_update, ggml_scale_inplace(pending_ctx, pending, 2.0f));
-    ggml_backend_sched_set_tensor_backend(sched, pending, backends[0]);
-    GGML_ASSERT(!ggml_backend_sched_split_graph(sched, pending_update));
-
-    ggml_backend_sched_free(sched);
-    ggml_free(pending_ctx);
-    ggml_backend_buffer_free(split_buffer);
-    ggml_free(cache_ctx);
-    ggml_backend_free(backends[0]);
-    ggml_backend_free(backends[1]);
 
     // later work fails where it is queued, without waiting on the server
     GGML_ASSERT(ggml_backend_graph_compute(backend, graph) == GGML_STATUS_FAILED);
@@ -244,9 +265,8 @@ int main(int argc, char ** argv) {
     GGML_ASSERT(ggml_backend_dev_supports_op(ggml_backend_get_device(again), new_product(op_ctx)));
     GGML_ASSERT(ggml_backend_dev_supports_op(ggml_backend_get_device(again), new_difference(op_ctx)));
     ggml_free(op_ctx);
+    test_lost_backend(meta, split_devs[0], restarted);
     ggml_backend_free(again);
-    GGML_ASSERT(kill(restarted, SIGKILL) == 0);
-    waitpid(restarted, nullptr, 0);
 
     printf("ok\n");
     return 0;
