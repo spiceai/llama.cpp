@@ -57,7 +57,7 @@ jobs:
     steps:
       - name: Clone
         id: checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install dependencies
         run: |
@@ -65,7 +65,7 @@ jobs:
           sudo apt install -y cmake time python3 python3-venv python3-pip
 
       - name: ccache
-        uses: ggml-org/ccache-action@v1.2.28
+        uses: ggml-org/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         with:
           restore: false
           save: false
@@ -128,7 +128,7 @@ jobs:
     steps:
       - name: Clone
         id: checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Build
         id: cmake_build
@@ -174,7 +174,7 @@ jobs:
     steps:
       - name: Clone
         id: checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install dependencies
         run: |
@@ -182,7 +182,7 @@ jobs:
           apt install -y build-essential jq cmake time python3 python3-venv python3-pip
 
       - name: ccache
-        uses: ggml-org/ccache-action@v1.2.28
+        uses: ggml-org/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         with:
           restore: false
           save: false
@@ -246,7 +246,7 @@ jobs:
     steps:
       - name: Clone
         id: checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install dependencies
         run: |
@@ -254,7 +254,7 @@ jobs:
           sudo apt install -y build-essential cmake libxcb-xinput0 libxcb-xinerama0 libxcb-cursor-dev libvulkan-dev vulkan-tools mesa-vulkan-drivers libglvnd0 libgl1 libglx0 libegl1 libgles2 time python3 python3-venv python3-pip
 
       - name: ccache
-        uses: ggml-org/ccache-action@v1.2.28
+        uses: ggml-org/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         with:
           restore: false
           save: false
@@ -333,10 +333,10 @@ jobs:
     steps:
       - name: Clone
         id: checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: ccache
-        uses: ggml-org/ccache-action@v1.2.28
+        uses: ggml-org/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         with:
           restore: false
           save: false
@@ -392,7 +392,7 @@ jobs:
     steps:
       - name: Clone
         id: checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install dependencies
         run: |
@@ -400,7 +400,7 @@ jobs:
           apt install -y build-essential jq cmake libxcb-xinput0 libxcb-xinerama0 libxcb-cursor-dev libvulkan-dev vulkan-tools mesa-vulkan-drivers libglvnd0 libgl1 libglx0 libegl1 libgles2 time python3 python3-venv python3-pip
 
       - name: ccache
-        uses: ggml-org/ccache-action@v1.2.28
+        uses: ggml-org/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         with:
           restore: false
           save: false
@@ -459,7 +459,7 @@ jobs:
     steps:
       - name: Clone
         id: checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install dependencies
         run: |
@@ -467,7 +467,7 @@ jobs:
           sudo apt install -y build-essential cmake libxcb-xinput0 libxcb-xinerama0 libxcb-cursor-dev libvulkan1 mesa-vulkan-drivers libglvnd0 libgl1 libglx0 libegl1 libgles2 time python3 python3-venv python3-pip
 
       - name: ccache
-        uses: ggml-org/ccache-action@v1.2.28
+        uses: ggml-org/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         with:
           restore: false
           save: false
