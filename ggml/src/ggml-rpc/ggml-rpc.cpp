@@ -1915,6 +1915,14 @@ static ggml_backend_i ggml_backend_rpc_interface = {
     /* .get_status              = */ ggml_backend_rpc_get_status,
 };
 
+static ggml_backend_dev_t rpc_get_device(const char * endpoint, uint32_t device) {
+    ggml_backend_reg_t reg = ggml_backend_rpc_add_server(endpoint);
+    if (reg == nullptr || device >= ggml_backend_reg_dev_count(reg)) {
+        return nullptr;
+    }
+    return ggml_backend_reg_dev_get(reg, device);
+}
+
 ggml_backend_buffer_type_t ggml_backend_rpc_buffer_type(const char * endpoint, uint32_t device) {
     static std::mutex mutex;
     std::lock_guard<std::mutex> lock(mutex);
@@ -1927,6 +1935,10 @@ ggml_backend_buffer_type_t ggml_backend_rpc_buffer_type(const char * endpoint, u
     }
     auto dispatcher = get_dispatcher(endpoint);
     if (dispatcher == nullptr) {
+        return nullptr;
+    }
+    ggml_backend_dev_t dev = rpc_get_device(endpoint, device);
+    if (dev == nullptr) {
         return nullptr;
     }
     size_t alignment = get_alignment(dispatcher, device);
@@ -1943,10 +1955,9 @@ ggml_backend_buffer_type_t ggml_backend_rpc_buffer_type(const char * endpoint, u
         /* .alloc_size_mutex = */ {},
         /* .alloc_size_cache = */ {},
     };
-    auto reg = ggml_backend_rpc_add_server(endpoint);
     ggml_backend_buffer_type_t buft = new ggml_backend_buffer_type {
         /* .iface   = */ ggml_backend_rpc_buffer_type_interface,
-        /* .device  = */ ggml_backend_reg_dev_get(reg, device),
+        /* .device  = */ dev,
         /* .context = */ buft_ctx
     };
     buft_map[buft_name] = buft;
@@ -1961,18 +1972,21 @@ ggml_backend_t ggml_backend_rpc_init(const char * endpoint, uint32_t device) {
     if (dispatcher == nullptr) {
         return nullptr;
     }
+    ggml_backend_dev_t dev = rpc_get_device(endpoint, device);
+    if (dev == nullptr) {
+        return nullptr;
+    }
     ggml_backend_rpc_context * ctx = new ggml_backend_rpc_context {
         /* .dispatcher = */ dispatcher,
         /* .endpoint   = */ endpoint,
         /* .device     = */ device,
         /* .name       = */ dev_name,
     };
-    auto reg = ggml_backend_rpc_add_server(endpoint);
     LOG_DBG("[%s] %s\n", __func__, dev_name.c_str());
     ggml_backend_t backend = new ggml_backend {
         /* .guid    = */ ggml_backend_rpc_guid(),
         /* .iface   = */ ggml_backend_rpc_interface,
-        /* .device  = */ ggml_backend_reg_dev_get(reg, device),
+        /* .device  = */ dev,
         /* .context = */ ctx
     };
     return backend;

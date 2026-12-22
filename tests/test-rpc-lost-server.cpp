@@ -173,8 +173,18 @@ int main(int argc, char ** argv) {
     const std::string host = std::string(endpoint).substr(0, std::string(endpoint).rfind(':'));
     const std::string port = std::string(endpoint).substr(std::string(endpoint).rfind(':') + 1);
 
+    ggml_backend_reg_t rpc_reg = ggml_backend_rpc_add_server(endpoint);
+    GGML_ASSERT(rpc_reg != nullptr);
+    const uint32_t invalid_device = ggml_backend_reg_dev_count(rpc_reg);
+    GGML_ASSERT(invalid_device > 0);
+    GGML_ASSERT(ggml_backend_rpc_init(endpoint, invalid_device) == nullptr);
+    GGML_ASSERT(ggml_backend_rpc_buffer_type(endpoint, invalid_device) == nullptr);
+    GGML_ASSERT(ggml_backend_rpc_buffer_type(endpoint, invalid_device) == nullptr);
+    GGML_ASSERT(ggml_backend_rpc_buffer_type(endpoint, 0) != nullptr);
+
     ggml_backend_t backend = ggml_backend_rpc_init(endpoint, 0);
     GGML_ASSERT(backend != nullptr);
+    GGML_ASSERT(ggml_backend_rpc_init(endpoint, invalid_device) == nullptr);
 
     ggml_init_params params = {
         /* .mem_size   = */ 3*ggml_tensor_overhead() + ggml_graph_overhead(),
@@ -221,6 +231,8 @@ int main(int argc, char ** argv) {
     ggml_backend_synchronize(backend);
     GGML_ASSERT(ggml_backend_get_status(backend) == GGML_STATUS_FAILED);
     GGML_ASSERT(ggml_backend_rpc_connection_failed(endpoint));
+    GGML_ASSERT(ggml_backend_rpc_init(endpoint, invalid_device) == nullptr);
+    GGML_ASSERT(ggml_backend_rpc_buffer_type(endpoint, invalid_device) == nullptr);
 
     // later work fails where it is queued, without waiting on the server
     GGML_ASSERT(ggml_backend_graph_compute(backend, graph) == GGML_STATUS_FAILED);

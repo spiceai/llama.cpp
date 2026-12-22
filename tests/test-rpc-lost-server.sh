@@ -35,8 +35,8 @@ wait_for_port "$port"
 status=0
 "$client" "$endpoint" "$pid" "$server" "$test_dir/restarted.pid" 2>"$test_dir/client.log" || status=$?
 cat "$test_dir/client.log" >&2
-wait "$pid" 2>/dev/null || true
 [ "$status" -eq 0 ] || exit "$status"
+wait "$pid" 2>/dev/null || true
 
 # only the last backend, made once nothing holds the failed connection, tries to connect again
 attempts=$(grep -c "Failed to connect" "$test_dir/client.log" || true)
