@@ -46,6 +46,8 @@ struct socket_t {
     // Only where detects_peer_close() (Linux, POLLRDHUP); elsewhere this sleeps and returns false.
     bool wait_peer_closed(int timeout_ms);
     static bool detects_peer_close();
+    // Whether the connection probes a peer that stops answering (TCP keepalive), as connect() and accept() set it.
+    bool keeps_alive() const;
 
     // backlog: how many connections may wait for accept()
     static socket_ptr create_server(const char * host, int port, int backlog = 1);

@@ -38,9 +38,6 @@
 
 namespace fs = std::filesystem;
 
-// macro for nicer error messages on server crash
-#define RPC_STATUS_ASSERT(x) if (!(x)) GGML_ABORT("Remote RPC server crashed or returned malformed response")
-
 // all RPC structures must be packed
 #pragma pack(push, 1)
 // ggml_tensor is serialized into rpc_tensor
@@ -809,6 +806,8 @@ public:
     void work();
 
     bool get_send_tensor_hash() const { return flags & RPC_DISPATCHER_FLAGS_SEND_TENSOR_HASH; }
+    // whether the connection to the server failed: every command since completed without reaching it
+    bool failed() const { return has_failed.load(std::memory_order_acquire); }
 
     ~rpc_dispatcher();
 
@@ -833,6 +832,7 @@ private:
     using rpc_msg_ptr   = std::shared_ptr<rpc_msg>;
     using rpc_msg_queue = message_queue<rpc_msg_ptr>;
     void send_set_tensor_batch(const rpc_msg_ptr & first);
+    void fail();
     struct rpc_event {
         rpc_msg_ptr              msg;
         std::shared_future<void> sf;
@@ -848,6 +848,8 @@ private:
 
     std::atomic_uint busy_spin_users = 0;
     std::atomic_bool running;
+    std::atomic_bool has_failed = false;
+    std::string      endpoint;
     std::thread      thread;
 };
 
@@ -965,6 +967,7 @@ bool rpc_dispatcher::start(const std::string & endpoint) {
         return false;
     }
     LOG_DBG("[%s] connected to %s\n", __func__, endpoint.c_str());
+    this->endpoint = endpoint;
     running = true;
     thread = std::thread(rpc_dispatcher_trampoline, this);
     return true;
@@ -1075,9 +1078,22 @@ void rpc_dispatcher::send_set_tensor_batch(const rpc_msg_ptr & first) {
         LOG_DBG2("[%s] %u writes, %s\n", __func__, n_writes, rpc_log_format_size(data_size).c_str());
         status = send_rpc_cmd(sock, RPC_CMD_SET_TENSOR_MULTI, input.data(), input.size());
     }
-    RPC_STATUS_ASSERT(status);
+    if (!status) {
+        fail();
+    }
     for (size_t i = 1; i < batch.size(); i++) {
         batch[i]->completion.set_value();
+    }
+}
+
+// A send or a receive to the server failed: it stopped, or the connection to it broke, or it answered with something
+// other than the reply. The process goes on: every command queued since completes without reaching the server, its
+// reply not written, and the backends of this connection report GGML_STATUS_FAILED, so what read those replies fails
+// on the status rather than use them.
+void rpc_dispatcher::fail() {
+    if (!has_failed.exchange(true, std::memory_order_acq_rel)) {
+        LOG_ERROR("RPC server %s stopped answering or returned a malformed response; every later command to it fails\n",
+                  endpoint.c_str());
     }
 }
 
@@ -1095,11 +1111,16 @@ void rpc_dispatcher::work() {
     size_t pending_bytes = 0;
     auto read_replies = [&]() {
         for (const rpc_msg_ptr & m : pending) {
-            uint64_t out_size = 0;
-            const bool status = sock->recv_data(&out_size, sizeof(out_size)) && out_size == m->output_size &&
-                                sock->recv_data(m->output, m->output_size);
-            RPC_STATUS_ASSERT(status);
-            unpack(*m);
+            if (!failed()) {
+                uint64_t out_size = 0;
+                const bool status = sock->recv_data(&out_size, sizeof(out_size)) && out_size == m->output_size &&
+                                    sock->recv_data(m->output, m->output_size);
+                if (status) {
+                    unpack(*m);
+                } else {
+                    fail();
+                }
+            }
             m->completion.set_value();
         }
         pending.clear();
@@ -1124,19 +1145,33 @@ void rpc_dispatcher::work() {
         } else if (!queue.pop(&msg_ptr)) {
             break;
         }
+        if (failed()) {
+            read_replies();
+            msg_ptr->completion.set_value();
+            continue;
+        }
         const bool pipelined = msg_ptr->cmd != RPC_CMD_NONE && msg_ptr->output != nullptr && rpc_read_pipeline() &&
                                pending.size() < RPC_READ_PIPELINE_MAX_MSGS &&
                                pending_bytes + msg_ptr->output_size <= RPC_READ_PIPELINE_MAX_BYTES;
         if (!pipelined && !pending.empty()) {
             // anything else, a barrier included, goes after the replies of the run before it
             read_replies();
+            if (failed()) {
+                msg_ptr->completion.set_value();
+                continue;
+            }
         }
         if (pipelined) {
             LOG_DBG2("[%s] %s pipelined (in: %s, out: %s)\n", __func__, rpc_cmd_name(msg_ptr->cmd),
                      rpc_log_format_size(msg_ptr->input_size).c_str(), rpc_log_format_size(msg_ptr->output_size).c_str());
             const bool status = send_rpc_cmd_payload(sock, msg_ptr->cmd, msg_ptr->input.get(), msg_ptr->input_size,
                                                      msg_ptr->payload, msg_ptr->payload_size);
-            RPC_STATUS_ASSERT(status);
+            if (!status) {
+                fail();
+                read_replies();
+                msg_ptr->completion.set_value();
+                continue;
+            }
             pending.push_back(msg_ptr);
             pending_bytes += msg_ptr->output_size;
             last_cmd = std::chrono::steady_clock::now();
@@ -1149,13 +1184,18 @@ void rpc_dispatcher::work() {
             const auto t0 = std::chrono::steady_clock::now();
             if (msg_ptr->output) {
                 bool status = send_rpc_cmd(sock, msg_ptr->cmd, msg_ptr->input.get(), msg_ptr->input_size, msg_ptr->output, msg_ptr->output_size);
-                RPC_STATUS_ASSERT(status);
-                unpack(*msg_ptr);
+                if (status) {
+                    unpack(*msg_ptr);
+                } else {
+                    fail();
+                }
             } else if (msg_ptr->cmd == RPC_CMD_SET_TENSOR && rpc_set_batch()) {
                 send_set_tensor_batch(msg_ptr);
             } else {
                 bool status = send_rpc_cmd_payload(sock, msg_ptr->cmd, msg_ptr->input.get(), msg_ptr->input_size, msg_ptr->payload, msg_ptr->payload_size);
-                RPC_STATUS_ASSERT(status);
+                if (!status) {
+                    fail();
+                }
             }
             if (trace) {
                 const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - t0;
@@ -1178,13 +1218,26 @@ rpc_dispatcher::~rpc_dispatcher() {
     }
 }
 
-static std::shared_ptr<rpc_dispatcher> get_dispatcher(const std::string & endpoint) {
-    static std::mutex mutex;
-    std::lock_guard<std::mutex> lock(mutex);
-    static std::unordered_map<std::string, std::weak_ptr<rpc_dispatcher>> dispatchers;
+// each endpoint's connection, which its backends and buffers share
+struct rpc_dispatchers {
+    std::mutex mutex;
+    std::unordered_map<std::string, std::weak_ptr<rpc_dispatcher>> by_endpoint;
+};
 
-    auto it = dispatchers.find(endpoint);
-    if (it != dispatchers.end()) {
+static rpc_dispatchers & get_dispatchers() {
+    static rpc_dispatchers dispatchers;
+    return dispatchers;
+}
+
+static std::shared_ptr<rpc_dispatcher> get_dispatcher(const std::string & endpoint) {
+    rpc_dispatchers & dispatchers = get_dispatchers();
+    std::lock_guard<std::mutex> lock(dispatchers.mutex);
+
+    // a failed connection stays the endpoint's connection while anything holds it: the work of a model on it fails at
+    // once, without a connect that can block for minutes on a lost host or a buffer on a new server that holds none of
+    // the model's tensors; what loads once nothing holds it connects again
+    auto it = dispatchers.by_endpoint.find(endpoint);
+    if (it != dispatchers.by_endpoint.end()) {
         if (auto dispatcher = it->second.lock()) {
             return dispatcher;
         }
@@ -1194,8 +1247,19 @@ static std::shared_ptr<rpc_dispatcher> get_dispatcher(const std::string & endpoi
     if (!dispatcher->start(endpoint)) {
         return nullptr;
     }
-    dispatchers[endpoint] = dispatcher;
+    dispatchers.by_endpoint[endpoint] = dispatcher;
     return dispatcher;
+}
+
+bool ggml_backend_rpc_connection_failed(const char * endpoint) {
+    rpc_dispatchers & dispatchers = get_dispatchers();
+    std::lock_guard<std::mutex> lock(dispatchers.mutex);
+    auto it = dispatchers.by_endpoint.find(endpoint);
+    if (it == dispatchers.by_endpoint.end()) {
+        return false;
+    }
+    auto dispatcher = it->second.lock();
+    return dispatcher && dispatcher->failed();
 }
 
 static void ggml_backend_rpc_buffer_free_buffer(ggml_backend_buffer_t buffer) {
@@ -1550,6 +1614,9 @@ static size_t ggml_backend_rpc_buffer_type_get_alloc_size(ggml_backend_buffer_ty
             return min_size;
         }
         const auto response = dispatcher->call<RPC_CMD_GET_ALLOC_SIZE>(request);
+        if (dispatcher->failed()) {
+            return min_size;
+        }
 
         {
             std::lock_guard<std::mutex> lock(buft_ctx->alloc_size_mutex);
@@ -1755,8 +1822,17 @@ void rpc_dispatcher::free_buffer(uint64_t remote_ptr) {
 
 static enum ggml_status ggml_backend_rpc_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
     ggml_backend_rpc_context * rpc_ctx = (ggml_backend_rpc_context *)backend->context;
+    if (rpc_ctx->dispatcher->failed()) {
+        return GGML_STATUS_FAILED;
+    }
     rpc_ctx->dispatcher->graph_compute(rpc_ctx->device, cgraph);
     return GGML_STATUS_SUCCESS;
+}
+
+// a graph queued before the connection failed was not computed, or its results did not come back
+static enum ggml_status ggml_backend_rpc_get_status(ggml_backend_t backend) {
+    ggml_backend_rpc_context * rpc_ctx = (ggml_backend_rpc_context *)backend->context;
+    return rpc_ctx->dispatcher->failed() ? GGML_STATUS_FAILED : GGML_STATUS_SUCCESS;
 }
 
 static void ggml_backend_rpc_event_record(ggml_backend_t backend, ggml_backend_event_t event) {
@@ -1836,8 +1912,16 @@ static ggml_backend_i ggml_backend_rpc_interface = {
     /* .event_record            = */ ggml_backend_rpc_event_record,
     /* .event_wait              = */ ggml_backend_rpc_event_wait,
     /* .graph_optimize          = */ NULL,
-    /* .get_status              = */ nullptr,
+    /* .get_status              = */ ggml_backend_rpc_get_status,
 };
+
+static ggml_backend_dev_t rpc_get_device(const char * endpoint, uint32_t device) {
+    ggml_backend_reg_t reg = ggml_backend_rpc_add_server(endpoint);
+    if (reg == nullptr || device >= ggml_backend_reg_dev_count(reg)) {
+        return nullptr;
+    }
+    return ggml_backend_reg_dev_get(reg, device);
+}
 
 ggml_backend_buffer_type_t ggml_backend_rpc_buffer_type(const char * endpoint, uint32_t device) {
     static std::mutex mutex;
@@ -1853,8 +1937,15 @@ ggml_backend_buffer_type_t ggml_backend_rpc_buffer_type(const char * endpoint, u
     if (dispatcher == nullptr) {
         return nullptr;
     }
+    ggml_backend_dev_t dev = rpc_get_device(endpoint, device);
+    if (dev == nullptr) {
+        return nullptr;
+    }
     size_t alignment = get_alignment(dispatcher, device);
     size_t max_size = get_max_size(dispatcher, device);
+    if (dispatcher->failed()) {
+        return nullptr;
+    }
     ggml_backend_rpc_buffer_type_context * buft_ctx = new ggml_backend_rpc_buffer_type_context {
         /* .endpoint         = */ endpoint,
         /* .device           = */ device,
@@ -1864,10 +1955,9 @@ ggml_backend_buffer_type_t ggml_backend_rpc_buffer_type(const char * endpoint, u
         /* .alloc_size_mutex = */ {},
         /* .alloc_size_cache = */ {},
     };
-    auto reg = ggml_backend_rpc_add_server(endpoint);
     ggml_backend_buffer_type_t buft = new ggml_backend_buffer_type {
         /* .iface   = */ ggml_backend_rpc_buffer_type_interface,
-        /* .device  = */ ggml_backend_reg_dev_get(reg, device),
+        /* .device  = */ dev,
         /* .context = */ buft_ctx
     };
     buft_map[buft_name] = buft;
@@ -1882,18 +1972,21 @@ ggml_backend_t ggml_backend_rpc_init(const char * endpoint, uint32_t device) {
     if (dispatcher == nullptr) {
         return nullptr;
     }
+    ggml_backend_dev_t dev = rpc_get_device(endpoint, device);
+    if (dev == nullptr) {
+        return nullptr;
+    }
     ggml_backend_rpc_context * ctx = new ggml_backend_rpc_context {
         /* .dispatcher = */ dispatcher,
         /* .endpoint   = */ endpoint,
         /* .device     = */ device,
         /* .name       = */ dev_name,
     };
-    auto reg = ggml_backend_rpc_add_server(endpoint);
     LOG_DBG("[%s] %s\n", __func__, dev_name.c_str());
     ggml_backend_t backend = new ggml_backend {
         /* .guid    = */ ggml_backend_rpc_guid(),
         /* .iface   = */ ggml_backend_rpc_interface,
-        /* .device  = */ ggml_backend_reg_dev_get(reg, device),
+        /* .device  = */ dev,
         /* .context = */ ctx
     };
     return backend;
@@ -4666,6 +4759,10 @@ static void ggml_backend_rpc_device_supports_op_prefetch(ggml_backend_dev_t dev,
     rpc_writer writer = serialize_graph(ctx->device, graph, dispatcher.get());
     std::vector<uint8_t> response(graph->n_nodes);
     dispatcher->send(RPC_CMD_SUPPORTS_OP_BATCH, writer.data(), writer.size(), nullptr, 0, response.data(), response.size());
+    if (dispatcher->failed()) {
+        // no answer came back: the next connection asks again
+        return;
+    }
 
     std::lock_guard<std::mutex> lock(ctx->supports_op_mutex);
     for (int i = 0; i < graph->n_nodes; i++) {
@@ -4696,6 +4793,10 @@ static bool ggml_backend_rpc_device_supports_op(ggml_backend_dev_t dev, const st
     request.device = ctx->device;
     serialize_op(op, request.tensor, request.srcs, request.view_srcs, dispatcher.get());
     const bool result = dispatcher->call<RPC_CMD_SUPPORTS_OP>(request).result != 0;
+    if (dispatcher->failed()) {
+        // no answer came back: the next connection asks again
+        return false;
+    }
 
     std::lock_guard<std::mutex> lock(ctx->supports_op_mutex);
     ctx->supports_op_cache[key] = result;
@@ -5062,7 +5163,7 @@ static uint32_t ggml_backend_rpc_get_device_count(const char * endpoint) {
     if (dispatcher == nullptr) {
         return 0;
     }
-    rpc_msg_device_count_rsp response;
+    rpc_msg_device_count_rsp response = {};
     dispatcher->send(RPC_CMD_DEVICE_COUNT, nullptr, 0, nullptr, 0, &response, sizeof(response));
     return response.device_count;
 }

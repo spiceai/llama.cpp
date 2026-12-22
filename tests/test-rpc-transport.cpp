@@ -2,7 +2,8 @@
 // - a connection shut down while another thread is blocked sending on it (rpc_comm_async::release ends a mesh link the
 //   exchange thread may be sending on) makes the send fail, and must not end the process with SIGPIPE;
 // - accept(timeout) and set_recv_deadline bound the waits of the mesh's initialization, a receive's deadline holding
-//   however slowly its data arrives.
+//   however slowly its data arrives;
+// - both ends of a connection have TCP keepalive on, with the timing the transport gives it.
 
 #include "ggml-rpc/transport.h"
 
@@ -59,6 +60,14 @@ int main() {
     if (a == nullptr || b == nullptr) {
         fprintf(stderr, "could not connect over loopback on port %d\n", port);
         return 2;
+    }
+
+    // both ends probe a peer that stops answering, so a partition fails a receive instead of leaving it waiting
+    {
+        const bool ok = a->keeps_alive() && b->keeps_alive();
+        printf("TCP keepalive on the connecting end: %s, on the accepting end: %s: %s\n", a->keeps_alive() ? "on" : "off",
+               b->keeps_alive() ? "on" : "off", ok ? "ok" : "FAILED");
+        failures += ok ? 0 : 1;
     }
 
     // the peer sends nothing: a receive with a deadline 200 ms out fails once it passes
