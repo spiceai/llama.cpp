@@ -42,7 +42,7 @@ jobs:
       SPACEMIT_TOOLCHAIN_VERSION: "1.2.4"
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Setup SpacemiT Toolchain
         uses: ./.github/actions/linux-setup-spacemit
