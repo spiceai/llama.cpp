@@ -406,6 +406,8 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const 
             n_head = 6; // whole heads per device when the tensor split runs on 2 or 3 devices
         }
         if (arch == LLM_ARCH_GLM_LOOP) {
+            n_head  = 8;   // uneven head counts on three devices
+            n_ff    = 512; // enough 128-row blocks to split the experts too
             n_layer = 5;
         }
         if (arch == LLM_ARCH_MISTRAL_LARGE4) {
@@ -530,7 +532,7 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const 
         ms.add_kv(LLM_KV_ATTENTION_HEAD_COUNT, n_head);
         // MLA keeps one latent KV head, as Mistral Large 4's GGUF does
         ms.add_kv(LLM_KV_ATTENTION_HEAD_COUNT_KV, (arch == LLM_ARCH_DEEPSEEK4 || arch == LLM_ARCH_DEEPSEEK41 ||
-            arch == LLM_ARCH_MISTRAL_LARGE4) ? uint32_t(1) : n_head_kv);
+            arch == LLM_ARCH_MISTRAL_LARGE4 || arch == LLM_ARCH_GLM_LOOP) ? uint32_t(1) : n_head_kv);
     }
 
     ms.add_kv(LLM_KV_ATTENTION_MAX_ALIBI_BIAS, 8.0f);
@@ -566,8 +568,8 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const 
         ms.add_kv(LLM_KV_ATTENTION_KEY_LENGTH,       arch == LLM_ARCH_GLM5_NEXT ? uint32_t(512) : uint32_t(576));
         ms.add_kv(LLM_KV_ATTENTION_VALUE_LENGTH,     uint32_t(512));
         ms.add_kv(LLM_KV_ROPE_DIMENSION_COUNT,       arch == LLM_ARCH_GLM5_NEXT ? uint32_t(0) : uint32_t(64));
-        ms.add_kv(LLM_KV_ATTENTION_KEY_LENGTH_MLA,   uint32_t(192));
-        ms.add_kv(LLM_KV_ATTENTION_VALUE_LENGTH_MLA, uint32_t(128));
+        ms.add_kv(LLM_KV_ATTENTION_KEY_LENGTH_MLA,   arch == LLM_ARCH_GLM_LOOP ? uint32_t(256) : uint32_t(192));
+        ms.add_kv(LLM_KV_ATTENTION_VALUE_LENGTH_MLA, arch == LLM_ARCH_GLM_LOOP ? uint32_t(256) : uint32_t(128));
         if (arch == LLM_ARCH_DOTS3NOTE) {
             // SWA layers reuse the same MLA geometry as the full layers in this fixture
             ms.add_kv(LLM_KV_ATTENTION_KV_LORA_RANK_SWA,     uint32_t(512));
@@ -723,8 +725,9 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const 
         ms.add_kv(LLM_KV_PLE_HEAD_VOCAB_SIZES,        ple_head_vocab_sizes);
     }
 
-    // minimax-m3 keeps one indexer head per GQA head; the rest use a fixed 64 to match the fused
-    ms.add_kv(LLM_KV_ATTENTION_INDEXER_HEAD_COUNT,   arch == LLM_ARCH_MINIMAX_M3 ? n_head : uint32_t(64));
+    // GLM Loop uses 32 indexer heads. MiniMax M3 keeps one per GQA head.
+    const uint32_t indexer_heads = arch == LLM_ARCH_GLM_LOOP ? 32 : 64;
+    ms.add_kv(LLM_KV_ATTENTION_INDEXER_HEAD_COUNT,   arch == LLM_ARCH_MINIMAX_M3 ? n_head : indexer_heads);
     // qwen4exp ropes indexer keys with the main rotary width, so its head can't be < n_rot
     ms.add_kv(LLM_KV_ATTENTION_INDEXER_KEY_LENGTH,
               arch == LLM_ARCH_QWEN4EXP ? n_embd_head : uint32_t(128));
@@ -2057,6 +2060,7 @@ static int test_backends(const std::string & arch_filter, const size_t seed, con
                     if (logits_cpu.empty()) {
                         model_and_ctx_cpu = get_model_and_ctx(gguf_ctx.get(), nullptr, seed, stdev, {}, LLAMA_SPLIT_MODE_LAYER, encode);
                         if (arch == LLM_ARCH_GLM_LOOP) {
+                            GGML_ASSERT(llama_arch_supports_sm_tensor(arch));
                             GGML_ASSERT(llama_model_n_layer(model_and_ctx_cpu.first.get()) == 7);
                             GGML_ASSERT(llama_model_n_layer_offload(model_and_ctx_cpu.first.get()) == 5);
                         }
@@ -2154,10 +2158,11 @@ static int test_backends(const std::string & arch_filter, const size_t seed, con
                             }
                         }
 
-                        // the k-pool layout is updated in place when drafts are rejected
-                        // TODO: the meta backend aborts with n_rs_seq > 0 (view of permuted tensor not implemented)
-                        if ((arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_GLM5_NEXT || arch == LLM_ARCH_GLM_LOOP ||
-                                 arch == LLM_ARCH_NEMOCHONK) && dc.split_mode != LLAMA_SPLIT_MODE_TENSOR) {
+                        // GLM Loop rolls back both KV banks. The recurrent models also need a
+                        // view of a permuted state tensor, which the meta backend cannot split.
+                        const bool recurrent_rollback = arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_GLM5_NEXT ||
+                                                        arch == LLM_ARCH_NEMOCHONK;
+                        if (arch == LLM_ARCH_GLM_LOOP || (recurrent_rollback && dc.split_mode != LLAMA_SPLIT_MODE_TENSOR)) {
                             const double nmse_rollback = check_draft_rollback(model_and_ctx_dev.first.get(), tokens, logits_dev);
                             if (!(nmse_rollback <= 1e-4)) {
                                 if (test_ok) {

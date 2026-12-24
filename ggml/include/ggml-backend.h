@@ -391,6 +391,9 @@ extern "C" {
     // Split graph without allocating it. A backend failure resets the assignments and returns false.
     GGML_API bool                 ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgraph * graph);
 
+    // For a scheduler without a worst-case reservation. Split once, reserve for this exact graph and allocate it.
+    GGML_API bool                 ggml_backend_sched_reserve_and_alloc_graph(ggml_backend_sched_t sched, struct ggml_cgraph * graph);
+
     // Allocate and compute graph on the backend scheduler
     GGML_API bool                 ggml_backend_sched_alloc_graph(ggml_backend_sched_t sched, struct ggml_cgraph * graph); // returns success
     GGML_API enum ggml_status     ggml_backend_sched_graph_compute(ggml_backend_sched_t sched, struct ggml_cgraph * graph);

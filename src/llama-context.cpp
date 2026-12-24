@@ -2479,7 +2479,11 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
             return nullptr;
         }
 
-        if (!ggml_backend_sched_alloc_graph(sched.get(), gf)) {
+        // Only slot zero has a worst-case prompt reservation. An output slot needs a plan
+        // for its new graph even if the node count is unchanged (e.g. a longer KV mask).
+        const bool allocated = sched_slot == 0 ? ggml_backend_sched_alloc_graph(sched.get(), gf)
+                                               : ggml_backend_sched_reserve_and_alloc_graph(sched.get(), gf);
+        if (!allocated) {
             LLAMA_LOG_ERROR("%s: failed to allocate graph\n", __func__);
             // a failed allocation can free the compute buffer, and a new one at the same address does not hold the MoE cache banks
             if (moe_cache) {

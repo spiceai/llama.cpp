@@ -470,8 +470,8 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
     const bool is_dsv4 = ud->model->arch == LLM_ARCH_DEEPSEEK4 || ud->model->arch == LLM_ARCH_DEEPSEEK41 ||
         (ud->model->arch == LLM_ARCH_DFLASH && hparams.dsv4_hc_mult > 0);
     const bool is_glm5_next = ud->model->arch == LLM_ARCH_GLM5_NEXT;
-    // Mistral Large 4 and its DSpark drafter, whose dense MLA stages (kv_lora_rank) split as the target's attention does
-    const bool is_mistral_large4 = ud->model->arch == LLM_ARCH_MISTRAL_LARGE4 ||
+    // GLM Loop, Mistral Large 4 and its DSpark drafter share the same absorbed MLA head layout.
+    const bool split_mla_heads = ud->model->arch == LLM_ARCH_GLM_LOOP || ud->model->arch == LLM_ARCH_MISTRAL_LARGE4 ||
         (ud->model->arch == LLM_ARCH_DFLASH && hparams.n_lora_kv > 0);
 
     // a per-output-channel scale indexes the weight's ne[1], so it splits on ne[0] to match
@@ -668,14 +668,15 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
             }
         }
 
-        // Mistral Large 4: MLA split by whole query heads, as in GLM5-Next. The latent and indexer caches (both named
-        // cache_k_l<il>), the latent projection and the indexer are mirrored, so every device computes them in full and
-        // attends over the whole latent with its own heads; the per-head SSMax scale goes with those heads
-        if (is_mistral_large4) {
+        // Mirror the latent and indexer caches, including GLM Loop's extra window slots, which have
+        // no weights of their own. Each rank attends to both banks with the same subset of whole heads.
+        if (split_mla_heads) {
             if (std::regex_match(tensor_name, pattern_kv_cache)) {
                 return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_MIRRORED);
             }
-            if (std::regex_match(tensor_name, pattern_q_weight)) {
+            // GLM Loop expands the low-rank query in Q-B. Its Q-A projection is shared.
+            if (std::regex_match(tensor_name, pattern_q_weight) ||
+                    (ud->model->arch == LLM_ARCH_GLM_LOOP && std::regex_match(tensor_name, pattern_attn_q_b_weight))) {
                 return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_1, "attn_output.weight");
             }
             if (std::regex_match(tensor_name, pattern_attn_kv_b_weight)) {
@@ -939,7 +940,7 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
     };
 
     auto get_split_granularity = [&](int64_t blck_size, uint32_t il, const std::vector<std::pair<int64_t, uint32_t>> & segments) -> std::vector<int64_t> {
-        if (is_mistral_large4) {
+        if (split_mla_heads) {
             // MLA: whole heads, and no quant block of the output projection straddles two devices
             const int64_t dk      = hparams.n_embd_head_k_mla();
             const int64_t dv      = hparams.n_embd_head_v_mla();

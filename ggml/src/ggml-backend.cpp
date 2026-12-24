@@ -2842,16 +2842,25 @@ bool ggml_backend_sched_can_reuse(ggml_backend_sched_t sched) {
     return sched->is_alloc && ggml_gallocr_can_reuse(sched->galloc);
 }
 
-bool ggml_backend_sched_alloc_graph(ggml_backend_sched_t sched, struct ggml_cgraph * graph) {
+static bool ggml_backend_sched_alloc_graph_impl(ggml_backend_sched_t sched, struct ggml_cgraph * graph, bool reserve) {
     GGML_ASSERT(sched);
     ggml_backend_sched_fit_graph(sched, graph);
     GGML_ASSERT(!sched->is_alloc);
 
+    if (reserve) {
+        ggml_backend_sched_synchronize(sched);
+    }
     sched->cur_copy = sched->next_copy;
     if (!ggml_backend_sched_split_graph(sched, graph)) {
         return false;
     }
     sched->next_copy = (sched->next_copy + 1) % sched->n_copies;
+
+    // Splitting rewrites tensor sources for device copies. Reserve the split graph in
+    // place so we can allocate it without a second build or a second split.
+    if (reserve && !ggml_gallocr_reserve_n(sched->galloc, &sched->graph, sched->node_backend_ids, sched->leaf_backend_ids)) {
+        return false;
+    }
 
     if (!ggml_backend_sched_alloc_splits(sched)) {
         return false;
@@ -2860,6 +2869,14 @@ bool ggml_backend_sched_alloc_graph(ggml_backend_sched_t sched, struct ggml_cgra
     sched->is_alloc = true;
 
     return true;
+}
+
+bool ggml_backend_sched_alloc_graph(ggml_backend_sched_t sched, struct ggml_cgraph * graph) {
+    return ggml_backend_sched_alloc_graph_impl(sched, graph, false);
+}
+
+bool ggml_backend_sched_reserve_and_alloc_graph(ggml_backend_sched_t sched, struct ggml_cgraph * graph) {
+    return ggml_backend_sched_alloc_graph_impl(sched, graph, true);
 }
 
 enum ggml_status ggml_backend_sched_graph_compute(ggml_backend_sched_t sched, struct ggml_cgraph * graph) {

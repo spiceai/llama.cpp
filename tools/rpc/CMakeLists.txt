@@ -23,6 +23,16 @@ if (LLAMA_BUILD_TESTS AND UNIX AND NOT GGML_BACKEND_DL)
             $<TARGET_FILE:test-rpc-comm-mesh>)
     set_property(TEST test-rpc-comm-mesh PROPERTY LABELS main)
 
+    if (TARGET test-llama-archs)
+        add_test(
+            NAME test-rpc-glm-loop
+            COMMAND bash ${PROJECT_SOURCE_DIR}/tests/test-rpc-comm-mesh.sh
+                $<TARGET_FILE:ggml-rpc-server>
+                bash ${PROJECT_SOURCE_DIR}/tests/test-rpc-glm-loop.sh
+                $<TARGET_FILE:test-llama-archs>)
+        set_property(TEST test-rpc-glm-loop PROPERTY LABELS main)
+    endif()
+
     add_executable(test-rpc-argmax-split ${PROJECT_SOURCE_DIR}/tests/test-rpc-argmax-split.cpp)
     target_link_libraries(test-rpc-argmax-split PRIVATE ggml ggml-rpc)
     add_test(

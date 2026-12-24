@@ -6,6 +6,16 @@ dependency, which Spice.ai's `llama-cpp` crate builds with CMake.
 
 It also carries these source patches, which each Spice branch must keep until upstream has them:
 
+- **GLM-5.4 tensor splitting** (`glm-loop`, `src/llama-arch.cpp` and `src/llama-model.cpp`). Each rank
+  holds whole attention heads, with the Q-B and per-head K/V projections aligned to the output projection.
+  The compressed latent, indexer and both cache banks stay mirrored. A repeated layer reuses its weights
+  and reads both its first-pass keys and its own window. The dense, routed and shared FFNs split by
+  intermediate rows. `test-rpc-glm-loop` checks an uneven three-way split against CPU logits.
+- **Output graph slots** (`src/llama-context.cpp` and `ggml/src/ggml-backend.cpp`). Only the first
+  scheduler reserves for a full prompt. Each additional scheduler reserves its own graph when the
+  slot is rebuilt. This covers changes to drafts, input types and the padded KV length. Reservation
+  and allocation use the same split graph because splitting can rewrite tensor sources.
+
 - **A failed check while loading a model throws instead of aborting.** libllama defines
   `GGML_ABORT_THROWS` (`src/CMakeLists.txt`), so its `GGML_ASSERT`s go to `ggml_abort_throw`
   (`src/llama-impl.cpp`, declared in `ggml/include/ggml.h`). That throws a

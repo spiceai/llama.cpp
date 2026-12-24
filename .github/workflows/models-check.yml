@@ -371,6 +371,9 @@ jobs:
           hf_bucket: ggml-org/cache
           save: true
 
+      - name: Check GLM-5.4 tensor placement and graph reuse on three RPC servers
+        run: ctest --test-dir build --output-on-failure --no-tests=error -R '^test-rpc-glm-loop$'
+
       # two devices, so that split modes and copies between devices are tested
       - name: Test archs
         id: test_archs
