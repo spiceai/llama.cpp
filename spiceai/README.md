@@ -112,6 +112,11 @@ It also carries these source patches, which each Spice branch must keep until up
   parser's words for the same mistake. `tests/test-json-schema-to-grammar.cpp` has the case, and Spice's `llama-cpp`
   crate tests that such a schema is refused.
 
+The `spiceai-v1.3.0` branch tracks upstream builds until v1.3.0 ships. It starts from `spiceai-v1.2.0`
+with upstream `b13702` merged in. Merge each subsequent build tag into the same branch and record the build
+in `spiceai/release.rs` and `Cargo.toml`. For example, b13702 uses Cargo version `1.2.13702`. Keep release
+tags for the upstream release.
+
 Each Spice branch is `spiceai-<release>`: the upstream release tag with the Spice commits on top, made by
 merging the tag into the previous Spice branch (`spiceai-v1.2.0` is `spiceai-b13358` with `v1.2.0` merged in, 10 commits
 past `b13358`; `spiceai-b13358` is `spiceai-v1.1.0` with upstream `master` at
