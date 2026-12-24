@@ -6,12 +6,16 @@ server=$1
 device=$2
 ranks=$3
 shift 3
-# Separate the two tests' port blocks below the default Linux ephemeral range.
+# The RPC backend also listens at port_a + 1000 + rank during all-reduce.
+# Use the first half of each 2000-port block for servers and leave the second
+# for those listeners, below the default Linux ephemeral range.
 case "$ranks" in
-    2) port_a=$((10000 + 2 * ($$ % 5000))) ;;
-    3) port_a=$((20000 + 3 * ($$ % 4000))) ;;
+    2) base=10000; blocks=5 ;;
+    3) base=20000; blocks=6 ;;
     *) echo "Unexpected RPC test rank count: $ranks" >&2; exit 1 ;;
 esac
+slots=$((1000 / ranks))
+port_a=$((base + 2000 * (($$ / slots) % blocks) + ranks * ($$ % slots)))
 ports=()
 for ((i=0; i<ranks; i++)); do
     ports+=("$((port_a + i))")
